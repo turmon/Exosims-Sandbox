@@ -227,6 +227,19 @@ python $py_opts $cmd_line
 
 ##############################################################
 ##
+## run FSM obs-trace command
+##
+
+cmd_line="util/plot_star_fsm_trace.py --layout depth -o $out_opt $drm"
+
+# say exactly what we are doing
+echo "${PROGNAME}: Running:"
+echo "$cmd_line"
+
+python $py_opts $cmd_line
+
+##############################################################
+##
 ## signal success
 ##
 

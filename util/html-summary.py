@@ -776,6 +776,19 @@ class SimSummary(object):
         elif filename.endswith('star-obs-trace.png'):
             seed = re.sub(r'.*/([0-9]+)-star-obs-trace\.png', r'\1', filename)
             self.path_graphics[seed]['star-obs-trace'] = filename
+        # FSM scheduler additions
+        elif filename.endswith('fsm-machine.png'):
+            seed = re.sub(r'.*/([0-9]+)-fsm-machine\.png', r'\1', filename)
+            self.path_graphics[seed]['fsm-machine'] = filename
+        elif filename.endswith('fsm-transitions.png'):
+            seed = re.sub(r'.*/([0-9]+)-fsm-transitions\.png', r'\1', filename)
+            self.path_graphics[seed]['fsm-transitions'] = filename
+        elif filename.endswith('fsm-strip.png'):
+            seed = re.sub(r'.*/([0-9]+)-fsm-strip\.png', r'\1', filename)
+            self.path_graphics[seed]['fsm-strip'] = filename
+        elif filename.endswith('fsm-trace.png'):
+            seed = re.sub(r'.*/([0-9]+)-fsm-trace\.png', r'\1', filename)
+            self.path_graphics[seed]['fsm-trace'] = filename
         # keepout-all: unadorned, and we also have -part2, -part3, etc.
         elif filename.endswith('obs-keepout-all.png'):
             seed = re.sub(r'.*/([0-9]+)-obs-keepout-all\.png', r'\1', filename)
@@ -1096,6 +1109,18 @@ class SimSummary(object):
                 hh.image(img_target, width=70)
             else:
                 hh.paragraph('Star-Observation trace not available.  Generate with: <code>make ... obs-timeline-N</code>')
+            # FSM state sequence
+            if 'fsm-machine' in info:
+                hh.header('FSM Observation Trace Plots')
+                # (no documentation)
+                for k in ('fsm-machine', 'fsm-transitions', 'fsm-strip', 'fsm-trace'):
+                    if k in info:
+                        img_target = info[k]
+                        hh.paragraph(f'FSM {k}', br=True)
+                        hh.image(img_target, width=70)
+            else:
+                # (keep quiet - not always using FSM)
+                pass
             # path keepout
             #   lists below are guaranteed non-empty if they exist; first element is always the first
             #   part, but later ones may be unsorted
