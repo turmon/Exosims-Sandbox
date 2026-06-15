@@ -417,6 +417,19 @@ class SimulationRun(object):
             sys.stderr.write('Failed to open DRM file "%s"\n' % drmfile)
             raise
 
+        # --- load SPC if present (deduced path: drm/SEED.pkl -> spc/SEED.spc) ---
+        # carries star names (spc["Name"][sInd]); missing SPC is non-fatal
+        self.star_names = None
+        spc_path = drmfile.replace("pkl", "spc").replace("/drm/", "/spc/")
+        if os.path.isfile(spc_path):
+            try:
+                with open(spc_path, "rb") as f:
+                    self.star_names = pickle.load(f, **PICKLE_ARGS).get("Name")
+            except Exception:
+                sys.stderr.write('Failed to load SPC file "%s", continuing.\n' % spc_path)
+        else:
+            sys.stderr.write("No .spc file at %s, continuing.\n" % spc_path)
+
         # --- load outspec (one directory above the DRM file) ---
         specdir = os.path.join(os.path.dirname(drmfile), "..")
         specs = None
@@ -995,7 +1008,13 @@ def make_transition_plot(sim, fsm_info, save_path, faint=frozenset(),
         visited, taken = _star_visits(sim, i)
         _draw_fsm(ax, fsm_info, visited, taken, fontsize=5, shrink=4, mini=True,
                   faint=faint)
-        ax.set_title(f"Star {sim.row_labels[i]}\n[{sim.stars[i].state}]",
+        sInd = sim.row_labels[i]
+        # top line "Star {sInd}: {name}" (name from SPC; omit name if SPC absent)
+        if sim.star_names is not None:
+            top = f"Star {sInd}: {sim.star_names[sInd]}"
+        else:
+            top = f"Star {sInd}"
+        ax.set_title(f"{top}\n[{sim.stars[i].state}]",
                      fontsize=8, fontweight="bold", pad=1)
     for panel in range(len(rows), n_rows * n_cols):
         ax = fig.add_subplot(gs_stars[panel // n_cols, panel % n_cols])
