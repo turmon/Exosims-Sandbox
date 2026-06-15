@@ -694,12 +694,20 @@ def make_trace_plot(sim, fsm_info, save_path, faint=frozenset()):
                          markeredgewidth=0.3, markeredgecolor="white", zorder=3)
 
     earths = sim.SimulatedUniverse.earths
+
+    # y-axis labels: star name from SPC (fall back to star index if absent)
+    def _y_label(i):
+        sInd = sim.row_labels[i]
+        if sim.star_names is not None:
+            return f"{sim.star_names[sInd]}"
+        return f"{sInd}"
+
     ax_main.set_yticks(range(n_star))
     ax_main.set_yticklabels(
-        [f"{sim.row_labels[i]} - ({earths[i]})" for i in range(n_star)],
+        [_y_label(i) for i in range(n_star)],
         fontsize=min(7, max(3, int(560 / max(n_star, 1)))),
     )
-    ax_main.set_ylabel("Star index - (#planets)")
+    ax_main.set_ylabel("Star name")
 
     x_step = max(1, n_obs // 10)
     ax_main.set_xticks(range(0, n_obs, x_step))
