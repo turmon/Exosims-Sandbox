@@ -577,11 +577,13 @@ class SimulationRun(object):
 
 
 def _draw_fsm(ax, fsm_info, visited, taken, fontsize=7, shrink=8, mini=False,
-              faint=frozenset(), counts=None):
+              faint=frozenset(), counts=None, trans_counts=None):
     r"""Draw a state-machine diagram; visited/taken control fill & arrow weight.
 
-    If counts is a {state: n} mapping, each node also shows the end-of-mission
-    star count for that state on a line below the label.
+    If counts is a {state: n} mapping, each node also shows star counts on a
+    line below the label as "(nTrans/nTerm)": nTrans (from trans_counts) is the
+    number of stars that ever transiently occupied the state, nTerm (from
+    counts) the number that ended the mission in it.
     """
     lw = 1.5 if mini else 2.0
     for src, dst in fsm_info.all_transitions:
@@ -603,7 +605,9 @@ def _draw_fsm(ax, fsm_info, visited, taken, fontsize=7, shrink=8, mini=False,
     for state, (x, y) in fsm_info.state_pos.items():
         label = fsm_info.abbrev[state] if mini else fsm_info.full_label[state]
         if counts is not None:
-            label = f"{label}\n({counts.get(state, 0)})"
+            n_term = counts.get(state, 0)
+            n_trans = trans_counts.get(state, 0) if trans_counts is not None else n_term
+            label = f"{label}\n({n_trans}/{n_term})"
         is_visited = state in visited
         is_faint = state in faint
         is_terminal = state in fsm_info.terminal_states
@@ -997,14 +1001,19 @@ def make_transition_plot(sim, fsm_info, save_path, faint=frozenset(),
     gs = GridSpec(2, 1, figure=fig, height_ratios=[full_h, n_rows * 2.5],
                   hspace=0.3, top=0.95, bottom=0.02, left=0.01, right=0.99)
 
-    # end-of-mission star count per state (observed stars only); shown on the
-    # full diagram of this plot only -- not the mini per-star diagrams below
+    # per-state star counts (observed stars only); shown on the full diagram of
+    # this plot only -- not the mini per-star diagrams below. nTerm = ended in
+    # state; nTrans = ever transiently occupied state (anywhere in its history).
     state_counts = Counter(star.state for star in sim.stars)
+    trans_counts = Counter()
+    for i in range(n_star):
+        visited, _ = _star_visits(sim, i)
+        trans_counts.update(visited)
 
     ax_full = fig.add_subplot(gs[0])
     _draw_fsm(ax_full, fsm_info, set(fsm_info.states),
               set(fsm_info.all_transitions), fontsize=9, shrink=14, mini=False,
-              faint=faint, counts=state_counts)
+              faint=faint, counts=state_counts, trans_counts=trans_counts)
     sub = "Transition History by Star" + ("" if all_stars else
                                           " (reached orbit determination+)")
     ax_full.set_title("\n".join(("Survey Simulation State Machine",
