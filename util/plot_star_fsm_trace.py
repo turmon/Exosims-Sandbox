@@ -80,6 +80,10 @@ _FAINT_LW = 0.8
 _SUCCESS_COLOR = "#2ca02c"
 _FAIL_COLOR = "#d62728"
 _ADVANCE_COLOR = "#cccccc"
+# General-astrophysics (GA) fill: successive GA blocks alternate between a faint
+# and a more-saturated orange so adjacent blocks are visually distinguishable.
+_GA_COLOR_FAINT = "#fdd0a2"
+_GA_COLOR_SAT = "#e6550d"
 
 # Fallback guard-condition descriptions (mirror StarInfo docstrings in
 # EXOSIMS/SurveySimulation/coroSchedulerFSM.py). Used for fsm-machine.png so the
@@ -433,6 +437,25 @@ class SimulationRun(object):
         self._specs = dict(specs)
         self._specs["missionLife"] = float(specs.get("missionLife", 1.0)) * YEAR
 
+        # --- observation-window overheads (see plot-timeline.py get_obs_times) ---
+        # A det/char observation occupies ohTime + settlingTime + intTime*timeMultiplier;
+        # only intTime is in the DRM. The applied ohTime is the starlight-suppression-
+        # system value (NOT the stale top-level outspec['ohTime']); settlingTime and the
+        # detection mode's timeMultiplier come from the outspec. These let us reconstruct
+        # full telescope-busy windows, and hence the GA (Astro) complement.
+        sss = specs.get("starlightSuppressionSystems") or [{}]
+        self.oh_time = float(sss[0].get("ohTime", 0.2))
+        self.settling = float(specs.get("settlingTime", 1.0))
+        det_modes = [
+            m
+            for m in specs.get("observingModes", [])
+            if m.get("detectionMode", False) or m.get("detection", False)
+        ]
+        det_mode = (
+            det_modes[0] if det_modes else (specs.get("observingModes") or [{}])[0]
+        )
+        self.time_mult = float(det_mode.get("timeMultiplier", 1.0))
+
         # scenario name: the sim directory (parent of drm/), else DRM stem
         scen = os.path.basename(os.path.normpath(specdir))
         self.scenario = scen or os.path.splitext(os.path.basename(drmfile))[0]
@@ -466,13 +489,22 @@ class SimulationRun(object):
                 )
                 mode = obs.get("mode_index", 0)
             planet_count[row] = max(planet_count[row], len(status))
+            # full telescope-busy window: overheads + extraTime added to intTime
+            # (a char with int_time == 0 is a "miss" -- no window)
+            int_time = float(int_time)
+            obs_len = (
+                int_time * self.time_mult + self.oh_time + self.settling
+                if int_time > 0
+                else 0.0
+            )
             ndrm.append(
                 {
                     "mode": mode,
                     "star_num": row,
                     "success": success,
                     "t": float(strip_units(obs["arrival_time"])),
-                    "int_time": float(int_time),
+                    "int_time": int_time,
+                    "obs_len": obs_len,
                     "state": obs.get("state"),
                 }
             )
@@ -735,11 +767,46 @@ def make_strip_plot(sim, fsm_info, save_path, faint=frozenset()):
         axes = [axes]
     fig.subplots_adjust(hspace=0.08, left=0.10, right=0.97, top=0.95, bottom=0.08)
 
+    # General-astrophysics (Astro) lane: assume any mission time not spent on a
+    # det/char window is GA (cf. find_ga_times in plot-timeline.py). Build the
+    # union of det/char busy windows, then fill the gaps between them.
+    busy = sorted(
+        (obs["t"], obs["t"] + obs["obs_len"])
+        for obs in DRM
+        if obs["mode"] is not None and obs["obs_len"] > 0
+    )
+    merged = []
+    for s, e in busy:
+        if merged and s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    ga_blocks = []  # (t0, dt) for gaps wider than 30 min, within [0, last window end]
+    prev = 0.0
+    for s, e in merged:
+        if s - prev >= 0.5 / 24.0:
+            ga_blocks.append((prev, s - prev))
+        prev = e
+    # draw GA blocks, alternating shade per block (assigned before year-clipping so
+    # a block straddling a year boundary keeps one shade)
+    for j, (g_t0, g_dt) in enumerate(ga_blocks):
+        g_color = _GA_COLOR_SAT if j % 2 else _GA_COLOR_FAINT
+        g_end = g_t0 + g_dt
+        for yr in range(N_YEARS):
+            yr_t0 = yr * YEAR
+            seg_start = max(g_t0, yr_t0) - yr_t0
+            seg_end = min(g_end, (yr + 1) * YEAR) - yr_t0
+            if seg_start >= seg_end:
+                continue
+            axes[yr].barh(0, seg_end - seg_start, left=seg_start, height=STRIP_H,
+                          color=g_color, alpha=0.7, edgecolor="none")
+
     det_label_idx = 0
     char_label_idx = 0
     for obs in DRM:
         t_start = obs["t"]
-        t_end = t_start + obs["int_time"]
+        # full telescope-busy window (overheads + extraTime), not bare intTime
+        t_end = t_start + obs.get("obs_len", obs["int_time"])
         t_mid = (t_start + t_end) / 2
 
         if obs["mode"] is None:
@@ -793,6 +860,11 @@ def make_strip_plot(sim, fsm_info, save_path, faint=frozenset()):
             alpha=0.7, edgecolor="none", label=s.replace("_", " "))
         for s in fsm_info.states
     ]
+    # GA (Astro) fill -- successive blocks alternate two orange shades
+    state_patches.append(
+        mpatches.Patch(facecolor=_GA_COLOR_SAT, alpha=0.7, edgecolor="none",
+                       label="Astro (GA)")
+    )
     dot_handles = [
         plt.Line2D([0], [0], marker="o", linestyle="none", color=_SUCCESS_COLOR,
                    markersize=5, label="Success"),
