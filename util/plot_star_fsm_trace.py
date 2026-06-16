@@ -474,6 +474,10 @@ class SimulationRun(object):
         self.scenario = scen or os.path.splitext(os.path.basename(drmfile))[0]
         self.name = os.path.splitext(os.path.basename(drmfile))[0]
 
+        # ensemble number = RNG seed, the integer stem of the DRM file
+        # (drm/SEED.pkl). None if the stem is not a plain integer.
+        self.seed = int(self.name) if re.fullmatch(r"\d+", self.name) else None
+
         # --- observed stars -> contiguous row indices ---
         sInds = sorted({obs["star_ind"] for obs in DRM})
         self.row_of = {s: i for i, s in enumerate(sInds)}
@@ -567,6 +571,13 @@ class SimulationRun(object):
         for col in history:
             out.update(col)
         return out
+
+    def scenario_label(self):
+        r"""Return the "Scenario: ..." title line, with ensemble seed if known."""
+        s = f"Scenario: {self.scenario}"
+        if self.seed is not None:
+            s += f"   Ensemble: {self.seed}"
+        return s
 
 
 ########################################
@@ -723,7 +734,7 @@ def make_trace_plot(sim, fsm_info, save_path, faint=frozenset()):
 
     ax_main.set_title(
         "\n".join(("Survey Simulation: Observing History",
-                   f"Scenario: {sim.scenario}")),
+                   sim.scenario_label())),
         fontweight="bold", pad=22,
     )
     ax_main.set_yticks([y - 0.5 for y in range(n_star + 1)], minor=True)
@@ -900,7 +911,7 @@ def make_strip_plot(sim, fsm_info, save_path, faint=frozenset()):
     ]
     axes[-1].legend(handles=state_patches + dot_handles, loc="lower left",
                     fontsize=7, ncol=2, framealpha=0.9, edgecolor="#ccc")
-    fig.suptitle(f"Observation Strip by Year -- Scenario: {sim.scenario}",
+    fig.suptitle(f"Observation Timeline by Year -- {sim.scenario_label()}",
                  fontweight="bold")
 
     plt.savefig(save_path, **SAVEFIG_OPTS)
@@ -1025,7 +1036,7 @@ def make_transition_plot(sim, fsm_info, save_path, faint=frozenset(),
     sub = "Transition History by Star" + ("" if all_stars else
                                           " (reached orbit determination+)")
     ax_full.set_title("\n".join(("Survey Simulation State Machine",
-                                 f"Scenario: {sim.scenario}", sub)),
+                                 sim.scenario_label(), sub)),
                       fontweight="bold", fontsize=12, pad=8)
 
     gs_stars = GridSpecFromSubplotSpec(n_rows, n_cols, subplot_spec=gs[1],
