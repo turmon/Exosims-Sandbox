@@ -446,6 +446,14 @@ class SimulationRun(object):
             sys.exit(1)
         self._specs_raw = specs
 
+        if "state_transitions" not in specs:
+            sys.stderr.write(
+                f"Note: non-FSM scheduler ({specs['modules']['SurveySimulation']}).\n"
+                )
+            sys.stderr.write(f"Skipping FSM plots.\n")
+            sys.exit(0)
+            
+
         # missionLife in the outspec is in YEARS; trace plotters want days
         self._specs = dict(specs)
         self._specs["missionLife"] = float(specs.get("missionLife", 1.0)) * YEAR
@@ -695,13 +703,14 @@ def make_trace_plot(sim, fsm_info, save_path, faint=frozenset()):
                    vmax=len(fsm_info.states) - 0.5, origin="upper",
                    interpolation="nearest")
 
+    # markers for specific (time,star) observations
     for k, obs in enumerate(DRM):
         if obs["mode"] is None:
             ax_main.axvline(k, color="#888888", linewidth=0.6, linestyle=":",
                             alpha=0.7, zorder=2)
         else:
             color = _SUCCESS_COLOR if obs["success"] else _FAIL_COLOR
-            ax_main.plot(k, obs["star_num"], "o", color=color, markersize=4,
+            ax_main.plot(k, obs["star_num"], "o", color=color, markersize=12,
                          markeredgewidth=0.3, markeredgecolor="white", zorder=3)
 
     earths = sim.SimulatedUniverse.earths
@@ -757,6 +766,8 @@ def make_trace_plot(sim, fsm_info, save_path, faint=frozenset()):
     ax_main.legend(handles=state_patches + dot_handles, loc="lower left",
                    fontsize=7, ncol=2, framealpha=0.8, edgecolor="#ccc")
 
+    # right-hand plot panel count summary
+    # (this is a bit less info-dense than the original trace plot)
     for i in range(n_star):
         n = int(earths[i])
         final = sim.stars[i].state
