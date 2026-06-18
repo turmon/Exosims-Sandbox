@@ -1111,12 +1111,12 @@ class SimSummary(object):
                 hh.paragraph('Star-Observation trace not available.  Generate with: <code>make ... obs-timeline-N</code>')
             # FSM state sequence
             if 'fsm-machine' in info:
-                hh.header('FSM Observation Trace Plots')
+                hh.header('State Machine Observational Plots')
                 # (no documentation)
                 for k in ('fsm-machine', 'fsm-transitions', 'fsm-strip', 'fsm-trace'):
                     if k in info:
                         img_target = info[k]
-                        hh.paragraph(f'FSM {k}', br=True)
+                        hh.paragraph(f'State Machine Plot: {k}', br=True)
                         hh.image(img_target, width=70)
             else:
                 # (keep quiet - not always using FSM)
