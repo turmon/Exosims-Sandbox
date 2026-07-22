@@ -596,29 +596,19 @@ class SimulationRun(object):
 
 
 def _draw_fsm(ax, fsm_info, visited, taken, fontsize=7, shrink=8, mini=False,
-              faint=frozenset(), sublabels=None):
+              faint=frozenset(), sublabels=None, clip_boxes=False):
     r"""Draw a state-machine diagram; visited/taken control fill & arrow weight.
 
     If sublabels is a {state: text} mapping, each node shows that text (already
     including any parentheses) on a second line below the state label.
+
+    With clip_boxes, arrows are clipped to the node boxes (via patchA/patchB) so
+    each arrowhead lands at the box edge instead of being swallowed by a wide box
+    (a fixed point-shrink from the box center cannot clear multi-line boxes).
     """
     lw = 1.5 if mini else 2.0
-    for src, dst in fsm_info.all_transitions:
-        x0, y0 = fsm_info.state_pos[src]
-        x1, y1 = fsm_info.state_pos[dst]
-        is_taken = (src, dst) in taken
-        is_faint = dst in faint
-        s = max(2, shrink // 2) if x0 == x1 else shrink
-        if is_faint:
-            color, edge_lw = _FAINT_COLOR, _FAINT_LW
-        else:
-            color = "#111111" if is_taken else "#ddd"
-            edge_lw = lw if is_taken else 0.7
-        ap = dict(arrowstyle="->", color=color, lw=edge_lw, shrinkA=s, shrinkB=s)
-        rad = fsm_info.edge_rad[(src, dst)]
-        if rad:
-            ap["connectionstyle"] = f"arc3,rad={rad}"
-        ax.annotate("", xy=(x1, y1), xytext=(x0, y0), arrowprops=ap, zorder=1)
+    # nodes first, so (with clip_boxes) arrows can be clipped to their boxes
+    node_txt = {}
     for state, (x, y) in fsm_info.state_pos.items():
         label = fsm_info.abbrev[state] if mini else fsm_info.full_label[state]
         if sublabels is not None:
@@ -626,7 +616,7 @@ def _draw_fsm(ax, fsm_info, visited, taken, fontsize=7, shrink=8, mini=False,
         is_visited = state in visited
         is_faint = state in faint
         is_terminal = state in fsm_info.terminal_states
-        ax.text(
+        node_txt[state] = ax.text(
             x, y, label,
             ha="center", va="center", fontsize=fontsize, zorder=4,
             color=_FAINT_COLOR if is_faint else "black",
@@ -649,6 +639,38 @@ def _draw_fsm(ax, fsm_info, visited, taken, fontsize=7, shrink=8, mini=False,
     ax.set_ylim(min(ys) - 0.6, max(ys) + 1.2)
     ax.axis("off")
 
+    # realize the text bbox patches so arrows can clip to their true extents
+    bbox_patch = {}
+    if clip_boxes:
+        ax.figure.canvas.draw()
+        bbox_patch = {s: t.get_bbox_patch() for s, t in node_txt.items()}
+
+    for src, dst in fsm_info.all_transitions:
+        x0, y0 = fsm_info.state_pos[src]
+        x1, y1 = fsm_info.state_pos[dst]
+        is_taken = (src, dst) in taken
+        is_faint = dst in faint
+        s = max(2, shrink // 2) if x0 == x1 else shrink
+        if is_faint:
+            color, edge_lw = _FAINT_COLOR, _FAINT_LW
+        else:
+            color = "#111111" if is_taken else "#ddd"
+            edge_lw = lw if is_taken else 0.7
+        ap = dict(arrowstyle="->", color=color, lw=edge_lw, shrinkA=s, shrinkB=s)
+        if clip_boxes:
+            # clip arrows to the node boxes (head lands at the box edge) and
+            # enlarge the head so it reads at this figure scale
+            ap["patchA"] = bbox_patch[src]
+            ap["patchB"] = bbox_patch[dst]
+            ap["shrinkA"] = ap["shrinkB"] = 2
+            # filled, elongated but slim head that reads well at box edges
+            ap["arrowstyle"] = "-|>,head_length=0.5,head_width=0.11"
+            ap["mutation_scale"] = 40
+        rad = fsm_info.edge_rad[(src, dst)]
+        if rad:
+            ap["connectionstyle"] = f"arc3,rad={rad}"
+        ax.annotate("", xy=(x1, y1), xytext=(x0, y0), arrowprops=ap, zorder=1)
+
 
 def _edge_label(t):
     s = t["trigger"]
@@ -664,6 +686,22 @@ def _star_visits(sim, star_idx):
     visited = set(seq)
     taken = {(a, b) for a, b in zip(seq, seq[1:]) if a != b}
     return visited, taken
+
+
+def _transition_counts(sim):
+    r"""Count taken (src, dst) transitions summed over all observed stars.
+
+    Each star's reconstructed state history contributes one count per
+    consecutive state change (including the terminal end_mission step), so the
+    result is the number of times each transition fired across the whole DRM.
+    """
+    counts = Counter()
+    for i in range(sim.SimulatedUniverse.n_star):
+        seq = [sim.state_history[k][i] for k in range(len(sim.state_history))]
+        for a, b in zip(seq, seq[1:]):
+            if a != b:
+                counts[(a, b)] += 1
+    return counts
 
 
 def make_trace_plot(sim, fsm_info, save_path, faint=frozenset()):
@@ -1043,7 +1081,28 @@ def make_transition_plot(sim, fsm_info, save_path, faint=frozenset(),
     ax_full = fig.add_subplot(gs[0])
     _draw_fsm(ax_full, fsm_info, set(fsm_info.states),
               set(fsm_info.all_transitions), fontsize=9, shrink=14, mini=False,
-              faint=faint, sublabels=sublabels)
+              faint=faint, sublabels=sublabels, clip_boxes=True)
+
+    # label each arrow with how many times that transition fired over the whole
+    # mission (summed across all observed stars); untaken arrows are labeled "0".
+    # The label sits on the drawn connecting line: at the arc's actual midpoint,
+    # matching matplotlib's arc3 (control point offset perpendicular by rad).
+    edge_counts = _transition_counts(sim)
+    for src, dst in fsm_info.all_transitions:
+        n = edge_counts.get((src, dst), 0)
+        x0, y0 = fsm_info.state_pos[src]
+        x1, y1 = fsm_info.state_pos[dst]
+        rad = fsm_info.edge_rad[(src, dst)]
+        dx, dy = x1 - x0, y1 - y0
+        mx = (x0 + x1) / 2 + 0.5 * rad * dy
+        my = (y0 + y1) / 2 - 0.5 * rad * dx
+        ax_full.text(
+            mx, my, str(n), ha="center", va="center", fontsize=7,
+            fontweight="bold", color="#111111", zorder=5,
+            bbox=dict(boxstyle="round,pad=0.2", facecolor="#fff7bc",
+                      edgecolor="#999999", linewidth=0.5),
+        )
+
     sub = "Transition History by Star" + ("" if all_stars else
                                           " (reached orbit determination+)")
     ax_full.set_title("\n".join(("Survey Simulation State Machine",
