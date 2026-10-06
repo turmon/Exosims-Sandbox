@@ -15,6 +15,9 @@ EXOSIMS
 # skip ipyparallel per-user config (obsolete, but existing in some places)
 ipyparallel/*
 
+# tarfiles that may be laying around in the root directory
+*.tgz
+
 # uv lock files
 # (but the doc build's lock is tracked: pyproject.toml pins mkdocs deliberately,
 # and only the *ranges* survive a clone without it)
