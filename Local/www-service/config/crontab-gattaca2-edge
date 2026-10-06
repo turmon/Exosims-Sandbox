@@ -1,0 +1,6 @@
+# turmon 2025: this crontab will use a default (empty) LD_LIBRARY_PATH
+#
+# turmon 2026: apache httpd is not available on edge, so we use python's builtin
+#
+# m h  dom mon dow   command
+*/15 * *    *    *   cd /scratch-edge/exo-yield/Sandbox/hwo && util/html-serve.sh -q -p 8090 -s simple ensure
