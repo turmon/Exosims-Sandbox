@@ -12,7 +12,7 @@
 #
 # Simple Usage:
 # ```
-#   exp-add-sims.sh -0 -j 16 -m reduce,html-only Scripts/example.fam Experiment/seed100.txt
+#   exp-add-sims.sh -0 -j 16 -m reduce,html-only Scripts/example.fam Experiments/seed100.txt
 #   exp-add-sims.sh -0 -j 1  -m reduce,html-only Scripts/example.fam =777
 # ```
 # 
@@ -73,6 +73,10 @@
 # in `Scripts/...` between clusters yourself.) Just use `sbatch -M edge` or 
 # `sbatch -M slurm`. Or, `sbatch` without `-M` will submit to the default 
 # cluster for that node.
+#
+# Caveat:
+#   Currently the VENV used is loaded from the /scratch of the target cluster.
+# This conflicts with runs that hope to use a VENV in /projects. Needs a fix.
 # 
 #
 # Example:
@@ -348,9 +352,11 @@ else
     echo "\${PROGNAME}: Error: Unknown cluster" >&2
     exit 1
 fi
+# FIXME: Confusion if EXOSIMS_PARAMS are in /projects
 # set up the correct EXOSIMS_PARAMS so param files are on local /scratch
 export EXOSIMS_PARAMS=/\$cluster/exo-yield/Sandbox/Parameters/EXOSIMS_external_files 
 
+# FIXME: Confusion if VENV is in /projects
 # enter the correct VENV
 # this allows the VENV to be dynamic at runtime based on cluster
 cluster_venv=/\$cluster/exo-yield/Sandbox/Python-venvs/$(basename $VIRTUAL_ENV)
