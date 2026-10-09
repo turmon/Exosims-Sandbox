@@ -51,7 +51,8 @@ If you are logged in to "basic gattaca" (`gattaca2.jpl.nasa.gov`), then
 `/scratch/...` itself maps to `/scratch-jpl/...`, but if you log on to
 `gattaca2-edge.jpl.nasa.gov`, it will map to `/scratch-edge/...`.
 
-Finally, if you intend to use `/projects`, then logging in to "basic gattaca" is best.
+Finally, if you intend to use `/projects`, then logging in to "basic
+gattaca" is best.
 
 
 ## Modes of running
@@ -94,11 +95,9 @@ squeue --me    # just my jobs
 ```
 
 
-
 ## Creating ensembles
 
-
-I use `add-sims.sh` for this.
+I use `add-sims.sh` for this. *You need to be in a virtual environment.*
 
 To initialize cache files:
 
@@ -109,17 +108,23 @@ srun -c 1 --mem-per-cpu=8G add-sims.sh Scripts/s_DRM.json =0
 The `-c 1` says "I need one core" (this is the default) and `--mem-per-cpu` 
 sets its memory. If you get an "oom" error, you will need to bump it up.
 
+(Note that `-n` is different than `-c`! You want `-c`.)
 
-To do an ensemble, with 32-way parallelism:
+To produce an ensemble, with 32-way parallelism:
 
 ```
 srun -c 32 --mem-per-cpu=8G add-sims.sh -P -j 32 Scripts/s_DRM.json Experiments/seed100.txt
 ```
 
-This is asking for 32-way parallelism (`-c 32`), and telling `add-sims.sh`
-to take advantage of these 32 cores.  Without `--mem-per-cpu`, your 32
-cores will not have enough memory for 32 jobs. Also, since 32 does not go
-evenly into 100, the above may leave room for improvement. Experiment!
+This is asking for 32-way parallelism (`-c 32`), and (separately) telling
+`add-sims.sh` to take advantage of these 32 cores.  Without
+`--mem-per-cpu`, your 32 cores will not have enough memory for 32
+jobs. Also, since 32 does not go evenly into 100, the above may leave room
+for improvement. Experiment!
+
+The `-P` is cosmetic: `add-sims.sh` will tell `parallel` to not output
+progress information, which tends to be messy/unintelligible in a multi-job
+run.
 
 If the cluster is not heavily used, you can up the parallelism count and
 finish faster.
@@ -147,10 +152,26 @@ is busy:
 srun -M edge -c40 --mem-per-cpu=6G make S=sims/temp.json html
 ```
 
+Timelines are embarassingly parallel, so you can:
+```
+srun -c 5 --mem-per-cpu=4G make -j5 S=sims/test Yokohama_Extended.fam/Trials-EAC1.fam/Noisefree-v365.exp/s_YX_VIS_D7.8_iwa038_C5.21e-10_nf1.25e-13_tput0.37__Nfree obs-timeline-5
+```
+
+This tells `make` to run all 5 at once (`make` already knows that the
+jobs are not inter-dependent). It also tells `srun` to give the job 5
+cores. You don't have to do the latter, but if you don't, the 5 jobs
+created by `make` will fight for the one core you gave `srun`.
+
+
 ## Batch jobs
 
-I use `exp-add-sims.sh` for batch submission. It's got a little rough edge for
-use on `/projects` right now, so it's not OK for general use.
+I use `exp-add-sims.sh` for batch submission, and I advocate for adopting
+something like it. It has a single rough edge for use on `/projects`
+right now, so it's not OK for general use.
+
+If you don't want to use `sbatch`, you can also use `srun`, put it in
+the background (with ctrl-Z and `bg`), and then `disown` the job if you 
+need to log out or want to walk away.
 
 
 ## HTML Server
