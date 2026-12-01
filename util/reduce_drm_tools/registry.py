@@ -10,7 +10,7 @@ To add an analysis: write it as a module in drm_analyses/, and add one line belo
 import fnmatch
 
 from . import bins as B
-from .drm_analyses import visit_time
+from .drm_analyses import events, visit_time
 from .framework import Analysis, Flavor, TableSpec, QUANTILE_STATS
 
 F = Flavor
@@ -86,9 +86,7 @@ def build_analyses(reduce_config=None):
             tables=[TableSpec('star-target', F.BINNED, bin_columns=B.star_columns)]),
         LegacyAnalysis('planet_pop', 'per_planet_yield', ('planet_pop',),
             tables=[TableSpec('planet-population', F.LIST, keys=['planet_pop_list'])]),
-        LegacyAnalysis('events', 'event_analysis', ('event_analysis',),
-            tables=[TableSpec('events', F.BINNED, stats=QUANTILE_STATS,
-                              bin_columns=B.duration_columns)]),
+        events.EventAnalysis(),
         LegacyAnalysis('event_counts', 'count_events', ('event_count',),
             tables=[TableSpec('event-counts', F.BINNED, bin_columns=B.event_count_columns)]),
         LegacyAnalysis('promotion', 'promotion_analysis', ('promo_count', 'promo_phist'),
