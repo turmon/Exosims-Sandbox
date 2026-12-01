@@ -385,7 +385,11 @@ def write_tables(analyses, keys, summary, env, outfile):
         bin_cols = table_bin_columns(contribs, env)
         values = OrderedDict(bin_cols)
         for a, spec in contribs:
+            # lists of records have no statistics: only LIST tables take them
+            list_keys = a.list_keys(keys[a.name])
             for k in spec.select(keys[a.name]):
+                if k in list_keys:
+                    continue
                 for stat in spec.stats:
                     values[f'{k}_{stat}'] = summary[a.name][f'{k}_{stat}']
         fn = outfile % (name, 'csv')
