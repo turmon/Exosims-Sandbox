@@ -140,6 +140,10 @@ from functools import reduce
 # this import must work: fail fast if it doesn't
 from reduce_drm_tools.PlanetBins import RpLBins
 from reduce_drm_tools import utils
+from reduce_drm_tools.bins import ReductionBins
+from reduce_drm_tools.drm_format import (
+    CHAR_BANDS, is_det, det_entry, is_char, char_entries,
+    has_char_info, get_char_time, char_within_band)
 strip_units = utils.strip_units
 
 
@@ -157,60 +161,12 @@ DEBUG = ''
 # number of CPUs
 N_CPU = mproc.cpu_count()
 
-# Temporal binning of mission elapsed time
-# (yield, visit, time-usage, fuel, and delta-v histograms)
-# default is 5-year mission, but see UPDATE_GLOBALS below
-# np.arange(start_day, end_day, days_per_bin)
-MISSION_TIME_BINS = np.arange(0.0, 366*5.0, 30.5)
-
-# Temporal binning of certain events (slews, chars) -- days
-#   The histograms we compute for these events are normalized to sum to unity, 
-#   so the bin-lists below have an extra bin to catch all the outliers, so that the
-#   normalization is correct.  The extra bin is not output from this code.
-DURATION_TIME_B0_BINS = np.concatenate((np.arange(0.0, 62.0, 2.0), [1e4]))
-DURATION_TIME_B1_BINS = np.concatenate((np.arange(0.0, 31.0, 1.0), [1e4]))
-DURATION_TIME_B2_BINS = np.concatenate((np.arange(0.0, 1.26, 1.0/24.0), [1e4]))
-assert len(DURATION_TIME_B1_BINS) == len(DURATION_TIME_B2_BINS), 'Bins must be of same length (B1/B2)'
-assert len(DURATION_TIME_B0_BINS) == len(DURATION_TIME_B1_BINS), 'Bins must be of same length (B0/B1)'
-
-# Binning for Earth-chars
-#   size is: "anticipated upper bound on number of Earth chars/mission"
-EARTH_CHAR_COUNT_BINS = np.arange(0.0, 61.0, 1.0)
-
-# Number of bins in slew/char/det histograms (bins are integers from 0..EVENT_COUNT_NBINS),
-# size is controlled by "anticipated upper bound on number of detections/mission"
-EVENT_COUNT_NBINS = 2000
-
-# Temporal binning of promotion candidates
-#  covers <= 80% utilization of a 5-year mission, but see UPDATE_GLOBALS below
-#  note, this is in units of instrument (detector) time
-PROMOTION_TIME_BINS = np.arange(0.0, 366*5.0*0.80, 30.5)
-# indexes (month numbers at current 30-day spacing) of T1 and T2
-# These are in units of mission clock time (indexes into MISSION_TIME_BINS)
-PROMOTION_PHIST_T1_INX = 24
-PROMOTION_PHIST_T2_INX = 36
-# promotion planet histograms go up to this many planets
-PROMOTION_PHIST_NBINS = 40
-PROMOTION_PHIST_BINS = np.arange(PROMOTION_PHIST_NBINS+1)
-
 # Significant figures for the floats in the two per-row list tables, the
 # earth-char list and the planet population.  These tables have a row per
 # attempt or per planet, rather than per bin, so their digits are most of
 # their bytes -- and 4 is already beyond the precision of a population draw or
 # a photometric estimate.
 LIST_TABLE_SIGFIGS = 4
-
-# bands we are collecting characterization info on
-CHAR_BANDS = ['union', 'blue', 'red']
-
-
-def UPDATE_GLOBALS(sim_info):
-    r'''Update selected global variables upon initialization.'''
-    global MISSION_TIME_BINS, PROMOTION_TIME_BINS
-    missionLife = sim_info['missionLife']
-    MISSION_TIME_BINS = np.arange(0.0, 366*missionLife, 30.5)
-    PROMOTION_TIME_BINS = np.arange(0.0, 366*missionLife*0.80, 30.5)
-
 
 ########################################
 ###
@@ -236,59 +192,6 @@ def round_sigfig(x, digits=LIST_TABLE_SIGFIGS):
     r'''Round x to the given number of significant figures.'''
     return float('%.*g' % (digits, x))
 
-def char_within_band(char, band):
-    r'''Does a particular characterization fall within the given notional band?'''
-    if band == 'union':
-        return True
-    if (band == 'blue')  and (char['char_mode']['lam'] <= 600*u.nm):
-        return True
-    elif (band == 'red') and (char['char_mode']['lam'] >  600*u.nm):
-        return True
-    return False
-
-def has_char_info(obs):
-    r'''Utility function, does the observation have characterization info?
-
-    See get_char_time for more on the need for this.'''
-    return ('char_time' in obs) or ('char_info' in obs)
-
-def get_char_time(obs):
-    r'''Utility function, gets char time from a drm observation.
-
-    The tricky issue here is that some characterizations (with starshade)
-    have an embedded char_time key, and others (coronagraph + filters) have
-    a list of char_info's with a series of char_times, which must be
-    added up since they occur serially.'''
-    if 'char_time' in obs:
-        # starshade char - has a unitary char_time key
-        return obs['char_time']
-    else:
-        # coronagraph-only char - sum integration windows
-        return sum(cslice['char_time'] for cslice in obs['char_info'])
-
-def get_char_status(obs):
-    r'''Utility function, gets char status from a drm observation.
-
-    Not yet used.'''
-    if 'char_status' in obs:
-        # starshade char - has a unitary char_status key
-        # FIXME: is this the right place to find this key?  Is it not in char_info also?
-        return obs['char_status']
-    else:
-        # coronagraph-only - get per-planet char status by combining channels
-        # Each char status is a vector of -1, 0, +1 for each planet.
-        # Planets are combined separately: 2 planets -> return a length-2 array.
-        # There are 3x3 values to specify in combining 2 status values across
-        # channels (wavelengths).  We combine according to these rules,
-        # where s, s' are statuses {-1 (partial), 0 (fail), +1 (success)} --
-        #   c(s,s) = s; c(s,s') = c(s',s); c(1, s) = 1; c(0, s) = s.
-        # This turns out to be the same as the following:
-        c = lambda s1, s2: np.sign(s1 + s2 + np.maximum(s1, s2))
-        rv = 0.0 # start with the identity element
-        for islice in obs['char_info']:
-            rv = c(rv, islice['char_status'])
-        return rv
-    
 # Fiddly helper function for JSON output
 def array_encoder(obj):
     r"""Encodes numpy arrays, astropy Times, and astropy Quantities, into JSON.
@@ -410,7 +313,9 @@ class YieldAccumulator(dict):
 
 class SimulationRun(object):
     r'''Load and summarize a simulation: one DRM and its corresponding SPC.'''
-    def __init__(self, f, sim_info={}):
+    def __init__(self, f, sim_info={}, bins=None):
+        # bin boundaries (default: those for a default-length mission)
+        self.bins = bins if bins is not None else ReductionBins.from_sim_info(sim_info)
         # allow creating a dummy object so that its properties may be queried
         # (this is used in a couple of places)
         if f is None:
@@ -467,10 +372,9 @@ class SimulationRun(object):
         # accumulate star indexes
         stars_visited_all   = []
         stars_visited_earth = []
-        # DRM-FMT
         for obs in self.drm:
             # if it's a starshade DRM, and not a detection observation, then skip.
-            if ('det_info' not in obs) and ('det_time' not in obs):
+            if not is_det(obs):
                 continue 
             # record all stars-visited
             stars_visited_all.append(obs['star_ind'])
@@ -555,20 +459,12 @@ class SimulationRun(object):
         yield_char_earth_cume = np.zeros(n_star)
         yield_char_earth_uniq = np.zeros(n_star)
 
-        # DRM-FMT
         for obs in self.drm:
             sind = obs['star_ind']
             earths = binner.is_earthlike(self.spc, np.array(obs['plan_inds']), sind) # vector
             # catch detections in this clause
-            if ('det_info' in obs) or ('det_time' in obs):
-                # for coronagraph-only/Luvoir, detection info is kept in the 'det_info' list,
-                # for starshade, detection info is in the drm entry itself (obs).
-                # this abstracts the two cases by setting up a "pointer", obs_det.
-                # but note, plan_inds and star_ind are always kept in obs itself.
-                if 'det_info' in obs:
-                    obs_det = obs['det_info'][0]
-                else:
-                    obs_det = obs
+            if is_det(obs):
+                obs_det = det_entry(obs)
                 # attempts-to-detect
                 tried_det_ctr[sind] += 1
                 # plug in this completeness (it may over-write an earlier one)
@@ -583,13 +479,10 @@ class SimulationRun(object):
                 yield_det_plan_ctr[sind] += (np.array(obs_det['det_status']) > 0)
                 yield_det_earth_ctr[sind] += np.logical_and(earths, np.array(obs_det['det_status']) > 0)
             # catch characterizations in this clause
-            if 'char_mode' in obs or 'char_info' in obs:
+            if is_char(obs):
                 # make "char_info" or a proxy of it ["char_info" is used in newer DRMs]
                 #  char_info = [dict(char_time = X, char_status = Y) ...]
-                if 'char_info' in obs:
-                    char_info = obs['char_info']
-                else:
-                    char_info = [obs]
+                char_info = char_entries(obs)
                 # attempts-to-char
                 tried_char_ctr[sind] += 1
                 # plug in this completeness (it may over-write an earlier one)
@@ -737,24 +630,23 @@ class SimulationRun(object):
         # P(planet char'd | present) = P(star observed) x P(planet | observed).
         seen_star_det = np.zeros(self.Nstar, dtype=bool)
         seen_star_char = np.zeros(self.Nstar, dtype=bool)
-        # DRM-FMT
         for obs in self.drm:
             sind = obs['star_ind']
             seen_star[sind] = True
-            if ('det_info' in obs) or ('det_time' in obs):
+            if is_det(obs):
                 seen_star_det[sind] = True
-            if ('char_mode' in obs) or ('char_info' in obs):
+            if is_char(obs):
                 seen_star_char[sind] = True
             plan_inds = np.array(obs['plan_inds'], dtype=int)
             if plan_inds.size == 0:
                 continue # star was visited, but has no planets to flag
             # detections: same det_info/det_time split as per_star_yield()
-            if ('det_info' in obs) or ('det_time' in obs):
-                obs_det = obs['det_info'][0] if 'det_info' in obs else obs
+            if is_det(obs):
+                obs_det = det_entry(obs)
                 det_ok[plan_inds] |= (np.array(obs_det['det_status']) > 0)
             # chars: full (+1) or partial (-1) both count, OR-ed across bands
-            if ('char_mode' in obs) or ('char_info' in obs):
-                char_info = obs['char_info'] if 'char_info' in obs else [obs]
+            if is_char(obs):
+                char_info = char_entries(obs)
                 this_char = np.zeros(1, dtype=bool) # loop will expand to vector
                 for char in char_info:
                     this_char = np.logical_or(this_char,
@@ -806,26 +698,15 @@ class SimulationRun(object):
         event_det_duration = []
         event_char_duration = []
         event_slew_duration = []
-        # DRM-FMT
         for obs in self.drm:
             # Process a detection
-            if 'det_time' in obs or 'det_info' in obs:
-                # for coronagraph-only/Luvoir, detection info is kept in the 'det_info' list,
-                # for starshade, detection info is in the drm entry itself (obs).
-                # this abstracts the two cases by setting up a "pointer", obs_det.
-                # but note, plan_inds and star_ind are always kept in obs itself.
-                if 'det_info' in obs:
-                    obs_det = obs['det_info'][0]
-                else:
-                    obs_det = obs
+            if is_det(obs):
+                obs_det = det_entry(obs)
                 det_time = strip_units(obs_det['det_time'])
                 event_det_duration.append(det_time)
             # Process a characterization
-            if 'char_mode' in obs or 'char_info' in obs:
-                if 'char_info' in obs:
-                    char_info_1 = obs['char_info'][0]
-                else:
-                    char_info_1 = obs
+            if is_char(obs):
+                char_info_1 = char_entries(obs)[0]
                 char_time = strip_units(get_char_time(obs)) # in days
                 slew_time = strip_units(char_info_1.get('slew_time', 0.0)) # may not exist
                 # skip "time = 0" chars: they are an artifact
@@ -843,14 +724,14 @@ class SimulationRun(object):
         # averages, which are computed with np.nanmean()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)
-            h_event_char_b0_duration = np.histogram(event_char_duration, DURATION_TIME_B0_BINS, density=True)[0][:-1]
-            h_event_slew_b0_duration = np.histogram(event_slew_duration, DURATION_TIME_B0_BINS, density=True)[0][:-1]
-            h_event_det_b1_duration  = np.histogram(event_det_duration,  DURATION_TIME_B1_BINS, density=True)[0][:-1]
-            h_event_char_b1_duration = np.histogram(event_char_duration, DURATION_TIME_B1_BINS, density=True)[0][:-1]
-            h_event_slew_b1_duration = np.histogram(event_slew_duration, DURATION_TIME_B1_BINS, density=True)[0][:-1]
-            h_event_det_b2_duration  = np.histogram(event_det_duration,  DURATION_TIME_B2_BINS, density=True)[0][:-1]
-            h_event_char_b2_duration = np.histogram(event_char_duration, DURATION_TIME_B2_BINS, density=True)[0][:-1]
-            h_event_slew_b2_duration = np.histogram(event_slew_duration, DURATION_TIME_B2_BINS, density=True)[0][:-1]
+            h_event_char_b0_duration = np.histogram(event_char_duration, self.bins.duration_b0, density=True)[0][:-1]
+            h_event_slew_b0_duration = np.histogram(event_slew_duration, self.bins.duration_b0, density=True)[0][:-1]
+            h_event_det_b1_duration  = np.histogram(event_det_duration,  self.bins.duration_b1, density=True)[0][:-1]
+            h_event_char_b1_duration = np.histogram(event_char_duration, self.bins.duration_b1, density=True)[0][:-1]
+            h_event_slew_b1_duration = np.histogram(event_slew_duration, self.bins.duration_b1, density=True)[0][:-1]
+            h_event_det_b2_duration  = np.histogram(event_det_duration,  self.bins.duration_b2, density=True)[0][:-1]
+            h_event_char_b2_duration = np.histogram(event_char_duration, self.bins.duration_b2, density=True)[0][:-1]
+            h_event_slew_b2_duration = np.histogram(event_slew_duration, self.bins.duration_b2, density=True)[0][:-1]
 
         # return value = dict with certain of the above variables
         namespace = locals()
@@ -887,10 +768,9 @@ class SimulationRun(object):
         rv_plans = np.array(self.spc.get('known_earths', [])) # planet indexes
         # keep track of all event counts as a list
         events = Counter()
-        # DRM-FMT
         for obs in self.drm:
             # Process a detection
-            if 'det_time' in obs or 'det_info' in obs:
+            if is_det(obs):
                 events['det'] += 1
                 if obs['star_ind'] in promoted_stars:
                     events['detp'] += 1
@@ -899,12 +779,9 @@ class SimulationRun(object):
                 if len(np.intersect1d(rv_plans, p_detected)) > 0:
                     events['det_rvplan'] += 1
             # Process a characterization
-            if 'char_mode' in obs or 'char_info' in obs:
+            if is_char(obs):
                 p_detected = np.array(obs['plan_inds'])
-                if 'char_info' in obs:
-                    char_info_1 = obs['char_info'][0]
-                else:
-                    char_info_1 = obs
+                char_info_1 = char_entries(obs)[0]
                 char_time = strip_units(get_char_time(obs))
                 slew_time = strip_units(char_info_1.get('slew_time', 0.0)) # may not exist
                 # skip "time = 0" chars: they are an artifact
@@ -921,8 +798,8 @@ class SimulationRun(object):
         for event_name in all_fields:
             field = 'h_event_count_%s' % event_name
             final_fields.append(field)
-            rv[field] = np.zeros(EVENT_COUNT_NBINS)
-            rv[field][min(events[event_name], EVENT_COUNT_NBINS-1)] = 1.0
+            rv[field] = np.zeros(self.bins.event_count_nbins)
+            rv[field][min(events[event_name], self.bins.event_count_nbins-1)] = 1.0
         # the list of keys that we're returning ... for use in later steps
         rv['_event_count_keys'] = final_fields
         # return value = above dict
@@ -945,7 +822,7 @@ class SimulationRun(object):
         # For now, the fix is to eliminate this IF and suffer the consequences,
         # (if any!) and then fix the main code, as needed, for current DRMs.
         if False:
-            zero = np.zeros(len(MISSION_TIME_BINS))
+            zero = np.zeros(len(self.bins.mission_time))
             return {
                 'h_time_det_cume':  zero,
                 'h_time_det_incr':  zero,
@@ -989,19 +866,10 @@ class SimulationRun(object):
 
         # a small time (in days), to prevent instantaneous jumps in fuel use
         tiny_time = 1e-6
-        # DRM-FMT
         for obs in self.drm:
-            # DRM-FMT
             arrival_time = strip_units(obs['arrival_time'])
-            if 'det_time' in obs or 'det_info' in obs:
-                # for coronagraph-only/Luvoir, detection info is kept in the 'det_info' list,
-                # for starshade, detection info is in the drm entry itself (obs).
-                # this abstracts the two cases by setting up a "pointer", obs_det.
-                # but note, plan_inds and star_ind are always kept in obs itself.
-                if 'det_info' in obs:
-                    obs_det = obs['det_info'][0]
-                else:
-                    obs_det = obs
+            if is_det(obs):
+                obs_det = det_entry(obs)
                 det_time_1 = strip_units(obs_det['det_time'])
                 prior_time = det_time_tiepoint[-1]
                 assert arrival_time >= prior_time, 'detection time sequence mismatch'
@@ -1010,12 +878,9 @@ class SimulationRun(object):
                 det_time_cume_tiepoint.extend([det_time_0, det_time_0 + det_time_1])
 
             # Process a characterization
-            if 'char_mode' in obs or 'char_info' in obs:
+            if is_char(obs):
                 # for multi-mode char (Luvoir), obs may be a list - take the first
-                if 'char_info' in obs:
-                    char_info_1 = obs['char_info'][0]
-                else:
-                    char_info_1 = obs
+                char_info_1 = char_entries(obs)[0]
                 n_slew = n_slew + 1
                 slew_time = strip_units(char_info_1.get('slew_time', 0.0))
                 char_time = strip_units(get_char_time(obs)) # in days
@@ -1056,18 +921,18 @@ class SimulationRun(object):
             print('Observed %d unusual slews' % mismatch)
         # account for empty DRMs by adding a final tiepoint
         if len(slew_time_tiepoint) == 1:
-            slew_time_tiepoint.append(MISSION_TIME_BINS[-1])
+            slew_time_tiepoint.append(self.bins.mission_time[-1])
             slew_fuel_tiepoint.append(0.0)
             slew_time_cume_tiepoint.append(0.0)
         if len(sk_time_tiepoint) == 1:
-            sk_time_tiepoint.append(MISSION_TIME_BINS[-1])
+            sk_time_tiepoint.append(self.bins.mission_time[-1])
             sk_fuel_tiepoint.append(0.0)
             char_time_cume_tiepoint.append(0.0)
         if len(det_time_tiepoint) == 1:
-            det_time_tiepoint.append(MISSION_TIME_BINS[-1])
+            det_time_tiepoint.append(self.bins.mission_time[-1])
             det_time_cume_tiepoint.append(0.0)
         # extend to end of mission timeline - py 2.7.14 interp1d does not support fill values consistently
-        final_time = MISSION_TIME_BINS[-1]
+        final_time = self.bins.mission_time[-1]
         det_time_tiepoint.append(final_time) # i1
         slew_time_tiepoint.append(final_time) # i2, i4
         sk_time_tiepoint.append(final_time) # i3, i5
@@ -1078,19 +943,19 @@ class SimulationRun(object):
         sk_fuel_tiepoint.append(sk_fuel_tiepoint[-1]) # i5
         # i1: linear interpolator for time-spent-detecting
         det_time_interp_func = interp1d(det_time_tiepoint, det_time_cume_tiepoint)
-        h_time_det = det_time_interp_func(MISSION_TIME_BINS)
+        h_time_det = det_time_interp_func(self.bins.mission_time)
         # i2: linear interpolator for time-spent-slewing
         slew_time_interp_func = interp1d(slew_time_tiepoint, slew_time_cume_tiepoint)
-        h_time_slew = slew_time_interp_func(MISSION_TIME_BINS)
+        h_time_slew = slew_time_interp_func(self.bins.mission_time)
         # i3: linear interpolator for time-spent-characterizing
         char_time_interp_func = interp1d(sk_time_tiepoint, char_time_cume_tiepoint)
-        h_time_char = char_time_interp_func(MISSION_TIME_BINS)
+        h_time_char = char_time_interp_func(self.bins.mission_time)
         # i4: linear interpolator for slew fuel
         slew_fuel_interp_func = interp1d(slew_time_tiepoint, slew_fuel_tiepoint)
-        h_time_fuel_slew = slew_fuel_interp_func(MISSION_TIME_BINS)
+        h_time_fuel_slew = slew_fuel_interp_func(self.bins.mission_time)
         # i5: linear interpolator for station-keeping fuel
         sk_fuel_interp_func = interp1d(sk_time_tiepoint, sk_fuel_tiepoint)
-        h_time_fuel_keep = sk_fuel_interp_func(MISSION_TIME_BINS)
+        h_time_fuel_keep = sk_fuel_interp_func(self.bins.mission_time)
         # combined fuel use
         h_time_fuel_all = h_time_fuel_slew + h_time_fuel_keep
         # return value
@@ -1133,7 +998,6 @@ class SimulationRun(object):
         det_times,  det_dvs  = [], []
         char_times, char_dvs = [], []
         for obs in self.drm:
-            # DRM-FMT
             arrival_time = strip_units(obs['arrival_time'])
             if 'slew_dV' in obs and 'slew_time' in obs:
                 slew_time = strip_units(obs['slew_time'])
@@ -1154,9 +1018,9 @@ class SimulationRun(object):
 
         # these histograms are all incremental (per-month)
         # ...binned by time, weighted by delta-v
-        h_time_delta_v_slew = np.histogram(slew_times, bins=MISSION_TIME_BINS, weights=slew_dvs)[0]
-        h_time_delta_v_det  = np.histogram(det_times,  bins=MISSION_TIME_BINS, weights=det_dvs) [0]
-        h_time_delta_v_char = np.histogram(char_times, bins=MISSION_TIME_BINS, weights=char_dvs)[0]
+        h_time_delta_v_slew = np.histogram(slew_times, bins=self.bins.mission_time, weights=slew_dvs)[0]
+        h_time_delta_v_det  = np.histogram(det_times,  bins=self.bins.mission_time, weights=det_dvs) [0]
+        h_time_delta_v_char = np.histogram(char_times, bins=self.bins.mission_time, weights=char_dvs)[0]
         # combined delta-v for observations taken by the telescope bus
         h_time_delta_v_obs = h_time_delta_v_det + h_time_delta_v_char
 
@@ -1234,7 +1098,7 @@ class SimulationRun(object):
         yield_char_earth_ctr = np.zeros(n_star, 'O') # VoV
         for obs in self.drm:
             # skip detections
-            #if ('det_info' in obs) or ('det_time' in obs):
+            #if is_det(obs):
             if not has_char_info(obs):
                 continue
             # skip chars that were cancelled
@@ -1252,10 +1116,7 @@ class SimulationRun(object):
 
             # make "char_info" or a proxy of it ["char_info" is used in newer DRMs]
             #  char_info = [dict(char_time = X, char_status = Y) ...]
-            if 'char_info' in obs:
-                char_info = obs['char_info']
-            else:
-                char_info = [obs]
+            char_info = char_entries(obs)
             # attempts-to-char
             tried_char_ctr[sind] += 1
             # find cumulative yield across multiple bands (for each planet)
@@ -1624,19 +1485,11 @@ class SimulationRun(object):
         s_times = defaultdict(list)
         # accumulate planet observations into p_times, star obs. into s_times
         for obs in self.drm:
-            # DRM-FMT
             arrival_time = strip_units(obs['arrival_time'])
             sind = obs['star_ind']
-            if 'det_time' not in obs and 'det_info' not in obs:
+            if not is_det(obs):
                 continue
-            # for coronagraph-only/Luvoir, detection info is kept in the 'det_info' list,
-            # for starshade, detection info is in the drm entry itself (obs).
-            # this abstracts the two cases by setting up a "pointer", obs_det.
-            # but note, plan_inds and star_ind are always kept in obs itself.
-            if 'det_info' in obs:
-                obs_det = obs['det_info'][0]
-            else:
-                obs_det = obs
+            obs_det = det_entry(obs)
             # track the accumulated observational time
             ## NB: exoplanetObsTime includes detection + char time, we want det only, so don't use
             ## elapsed_obs_time = strip_units(obs['exoplanetObsTime'])
@@ -1780,7 +1633,7 @@ class SimulationRun(object):
         # Below: Count the first 0..cutoff-1 histogram bins, and turn it into an indicator
         # vector (with exactly 1 nonzero entry) on 0...PROMOTION_PHIST_NBINS-1
         def count_to_indicator(count, cutoff):
-            return np.histogram(np.sum(count[:cutoff]), bins=PROMOTION_PHIST_BINS)[0]
+            return np.histogram(np.sum(count[:cutoff]), bins=self.bins.promotion_phist)[0]
 
         # [3] Find temporal histograms from these lists-of-times
         # Recall: p_{count,span,promo}_{allplan,hzone,earth,star} are lists of times.
@@ -1797,11 +1650,11 @@ class SimulationRun(object):
         promo_phists = OrderedDict()
         sources = locals()
         for key in all_keys:
-            # find histogram of counts, binned by time -- both instrument time (PROMOTION_TIME_BINS),
-            # and mission clock time (MISSION_TIME_BINS)
+            # find histogram of counts, binned by time -- both instrument time (self.bins.promotion_time),
+            # and mission clock time (self.bins.mission_time)
             key_source = 'p_%s' % key
-            hist_vs_itime = np.histogram([i.inst_time    for i in sources[key_source]], bins=PROMOTION_TIME_BINS)[0]
-            hist_vs_mtime = np.histogram([i.arrival_time for i in sources[key_source]], bins=MISSION_TIME_BINS)[0]
+            hist_vs_itime = np.histogram([i.inst_time    for i in sources[key_source]], bins=self.bins.promotion_time)[0]
+            hist_vs_mtime = np.histogram([i.arrival_time for i in sources[key_source]], bins=self.bins.mission_time)[0]
             # save this "incremental" histogram and its cumulative version - instrument time
             promo_counts['h_promo_%s_incr' % key] = hist_vs_itime
             promo_counts['h_promo_%s_cume' % key] = np.cumsum(hist_vs_itime)
@@ -1809,8 +1662,8 @@ class SimulationRun(object):
                 # converts the number of detections in "hist_vs_time" to an indicator vector over planet-counts
                 # do not make this for allplanets (irrelevant, and will fall outside indicator max range)
                 # one source, two destinations for two different temporal ranges (0..T_MAX)
-                promo_phists['h_phist_t1_%s' % key] = count_to_indicator(hist_vs_mtime, PROMOTION_PHIST_T1_INX)
-                promo_phists['h_phist_t2_%s' % key] = count_to_indicator(hist_vs_mtime, PROMOTION_PHIST_T2_INX)
+                promo_phists['h_phist_t1_%s' % key] = count_to_indicator(hist_vs_mtime, self.bins.promotion_phist_t1_inx)
+                promo_phists['h_phist_t2_%s' % key] = count_to_indicator(hist_vs_mtime, self.bins.promotion_phist_t2_inx)
                 
         if 'promo-2' in DEBUG:
             print('Earth promo:')
@@ -1917,16 +1770,8 @@ class SimulationRun(object):
             plan_inds = np.array(obs['plan_inds'])
             # Process a detection:
             #   condition: 'det_time' for starshade DRMs, 'det_info' for coronagraph-only
-            # DRM-FMT
-            if 'det_time' in obs or 'det_info' in obs:
-                # for coronagraph-only/Luvoir, detection info is kept in the 'det_info' list,
-                # for starshade, detection info is in the drm entry itself (obs).
-                # this abstracts the two cases by setting up a "pointer", obs_det.
-                # but note, plan_inds and star_ind are always kept in obs itself.
-                if 'det_info' in obs:
-                    obs_det = obs['det_info'][0]
-                else:
-                    obs_det = obs
+            if is_det(obs):
+                obs_det = det_entry(obs)
                 det_status = obs_det['det_status']
                 detections = np.where(np.array(det_status) == 1)[0]
                 detected = plan_inds[detections]
@@ -1968,13 +1813,10 @@ class SimulationRun(object):
                         if binner.is_earthlike(self.spc, plan_id, obs['star_ind']): exoE_xdet_alt += 1
 
             # Process a characterization
-            if 'char_mode' in obs or 'char_info' in obs:
+            if is_char(obs):
                 # make "char_info" or a proxy of it ["char_info" is used in newer DRMs]
                 #  char_info = [dict(char_time = X, char_status = Y) ...]
-                if 'char_info' in obs:
-                    char_info = obs['char_info']
-                else:
-                    char_info = [obs]
+                char_info = char_entries(obs)
                 # iterate across all detector bands that were used (e.g., 500nm, 750nm, ...)
                 charizations_strict = np.array(0)
                 for char in char_info:
@@ -2079,11 +1921,11 @@ class SimulationRun(object):
 
         # Earth histograms -- just a single count, actually
         h_earth_char_all    = np.histogram(np.array([exoE_char_full + exoE_char_part]),
-                                            EARTH_CHAR_COUNT_BINS)[0]
+                                            self.bins.earth_char_count)[0]
         h_earth_xchar_all   = np.histogram(np.array([exoE_xchar_full + exoE_xchar_part]),
-                                            EARTH_CHAR_COUNT_BINS)[0]
+                                            self.bins.earth_char_count)[0]
         h_earth_char_strict = np.histogram(np.array([exoE_char_strict]),
-                                            EARTH_CHAR_COUNT_BINS)[0]
+                                            self.bins.earth_char_count)[0]
 
         # Find radius/luminosity histograms
         RpL_bin_edges = binner.RpL_bin_edge_list
@@ -2175,9 +2017,9 @@ class SimulationRun(object):
 
         # FIXME: NO LONGER USED, REMOVE
         # bin the detection-times ("h_" is mnemonic for histogrammed)
-        ## h_det_time_all = np.histogram(det_time_all, MISSION_TIME_BINS)[0]
-        ## h_det_time_unq = np.histogram(det_time_unq, MISSION_TIME_BINS)[0]
-        ## h_det_time_rev = np.histogram(det_time_rev, MISSION_TIME_BINS)[0]
+        ## h_det_time_all = np.histogram(det_time_all, self.bins.mission_time)[0]
+        ## h_det_time_unq = np.histogram(det_time_unq, self.bins.mission_time)[0]
+        ## h_det_time_rev = np.histogram(det_time_rev, self.bins.mission_time)[0]
 
         # some portions of the return value are automated
         namespace = locals()
@@ -2269,16 +2111,8 @@ class SimulationRun(object):
             arrival_time = strip_units(obs['arrival_time']) # [day]
             # Process a detection:
             #   condition: 'det_time' for starshade DRMs, 'det_info' for coronagraph-only
-            # DRM-FMT
-            if 'det_time' in obs or 'det_info' in obs:
-                # for coronagraph-only/Luvoir, detection info is kept in the 'det_info' list,
-                # for starshade, detection info is in the drm entry itself (obs).
-                # this abstracts the two cases by setting up a "pointer", obs_det.
-                # but note, plan_inds and star_ind are always kept in obs itself.
-                if 'det_info' in obs:
-                    obs_det = obs['det_info'][0]
-                else:
-                    obs_det = obs
+            if is_det(obs):
+                obs_det = det_entry(obs)
                 det_status = obs_det['det_status']
                 detections = np.where(np.array(det_status) == 1)[0]
                 detected = plan_inds[detections]
@@ -2302,13 +2136,10 @@ class SimulationRun(object):
                             yac['time_det_earth_revi'].append(arrival_time)
 
             # Process a characterization
-            if 'char_mode' in obs or 'char_info' in obs:
+            if is_char(obs):
                 # make "char_info" or a proxy of it ["char_info" is used in newer DRMs]
                 #  char_info = [dict(char_time = X, char_status = Y) ...]
-                if 'char_info' in obs:
-                    char_info = obs['char_info']
-                else:
-                    char_info = [obs]
+                char_info = char_entries(obs)
                 # accumulate across multiple bands (e.g., red + blue)
                 for char in char_info:
                     char_status = char['char_status']
@@ -2375,7 +2206,7 @@ class SimulationRun(object):
         # ("h_" is mnemonic for histogrammed)
         rv = {}
         for n in names:
-            rv['h_' + n] = np.histogram(yac[n], MISSION_TIME_BINS)[0]
+            rv['h_' + n] = np.histogram(yac[n], self.bins.mission_time)[0]
         # the list of keys that we're returning ... for use in later steps
         rv['_yield_time_keys'] = ['h_' + n for n in names]
 
@@ -2424,8 +2255,8 @@ class SimulationRun(object):
                 # Note: this automatically adapts to changing missionLife
                 # ratio: (last year yield) / (full yield), and friends
                 c_sta_1 = len([y1 for y1 in ycn if y1 < (1*365.25)])
-                c_fin_1 = len([y1 for y1 in ycn if y1 > (MISSION_TIME_BINS[-1] - 1*365.25)])
-                c_fin_2 = len([y1 for y1 in ycn if y1 > (MISSION_TIME_BINS[-1] - 2*365.25)])
+                c_fin_1 = len([y1 for y1 in ycn if y1 > (self.bins.mission_time[-1] - 1*365.25)])
+                c_fin_2 = len([y1 for y1 in ycn if y1 > (self.bins.mission_time[-1] - 2*365.25)])
                 c_total = len(ycn)
                 slope0 = np.array(c_sta_1 / c_total) if c_total > 0 else np.array(0.0)
                 slope1 = np.array(c_fin_1 / c_total) if c_total > 0 else np.array(0.0)
@@ -2469,7 +2300,7 @@ class SimulationRun(object):
             arrival_time = strip_units(obs['arrival_time']) # [day]
             # Process a detection:
             #   condition: 'det_time' for starshade DRMs, 'det_info' for coronagraph-only
-            if 'det_time' in obs or 'det_info' in obs:
+            if is_det(obs):
                 # record cumulative, unique, and revisits
                 vac['det_visit'].append(arrival_time)
                 if sind in stars_visited_det:
@@ -2478,7 +2309,7 @@ class SimulationRun(object):
                     vac['det_uniq'].append(arrival_time)
                     stars_visited_det.add(sind)
             # Process a characterization
-            if 'char_mode' in obs or 'char_info' in obs:
+            if is_char(obs):
                 # record cumulative, unique, and revisits
                 vac['char_visit'].append(arrival_time)
                 if sind in stars_visited_char:
@@ -2491,7 +2322,7 @@ class SimulationRun(object):
         # ("h_" is mnemonic for histogrammed)
         rv = {}
         for n in names:
-            rv['h_visit_' + n] = np.histogram(vac[n], MISSION_TIME_BINS)[0]
+            rv['h_visit_' + n] = np.histogram(vac[n], self.bins.mission_time)[0]
         # the list of keys that we're returning ... for use in later steps
         rv['_visit_time_keys'] = list(rv.keys())
         # return the pooled result
@@ -2558,11 +2389,9 @@ def outer_load_and_reduce(f, args=None):
     if fails:
         # be terse -- one line per job (also, calling process should have warned)
         print(f'{args.progname}: Reduction configuration failed: {len(fails)} keys', file=sys.stderr)
-    # likewise for module globals: a spawned worker re-imports this module
-    # and would otherwise see the defaults, not the values set in main()
-    if args is not None:
-        UPDATE_GLOBALS(args.sim_info)
-    sim = SimulationRun(f, sim_info=args.sim_info if args else {})
+    # NB: bins travel in args, so a spawned worker sees the values set in main()
+    sim = SimulationRun(f, sim_info=args.sim_info if args else {},
+                        bins=args.bins if args else None)
     return sim.summarize()
 
 class EnsembleSummary(object):
@@ -2573,6 +2402,7 @@ class EnsembleSummary(object):
         sim_files = [f for f in in_files if not f.endswith('.spc')]
         # save some useful state
         self.args = args
+        self.bins = args.bins
         self.sim_files = sim_files
         self.Ndrm_actual = len(sim_files) # = 0 if no sims
         self.auto_keys = dict() # automatically handled keys for each analysis phase
@@ -2683,24 +2513,24 @@ class EnsembleSummary(object):
         # start empty
         summary = {}
         # A1: detection time bins, lo + hi
-        summary['h_det_time_lo'] = MISSION_TIME_BINS[:-1]
-        summary['h_det_time_hi'] = MISSION_TIME_BINS[1:]
+        summary['h_det_time_lo'] = self.bins.mission_time[:-1]
+        summary['h_det_time_hi'] = self.bins.mission_time[1:]
         # A2: resolutions of event duration bins (same length)
-        summary['h_event_b0_duration_lo'] = DURATION_TIME_B0_BINS[:-2]
-        summary['h_event_b0_duration_hi'] = DURATION_TIME_B0_BINS[1:-1]
-        summary['h_event_b1_duration_lo'] = DURATION_TIME_B1_BINS[:-2]
-        summary['h_event_b1_duration_hi'] = DURATION_TIME_B1_BINS[1:-1]
-        summary['h_event_b2_duration_lo'] = DURATION_TIME_B2_BINS[:-2]
-        summary['h_event_b2_duration_hi'] = DURATION_TIME_B2_BINS[1:-1]
+        summary['h_event_b0_duration_lo'] = self.bins.duration_b0[:-2]
+        summary['h_event_b0_duration_hi'] = self.bins.duration_b0[1:-1]
+        summary['h_event_b1_duration_lo'] = self.bins.duration_b1[:-2]
+        summary['h_event_b1_duration_hi'] = self.bins.duration_b1[1:-1]
+        summary['h_event_b2_duration_lo'] = self.bins.duration_b2[:-2]
+        summary['h_event_b2_duration_hi'] = self.bins.duration_b2[1:-1]
         # A3: event count bins
-        summary['h_event_count_lo'] = np.arange(EVENT_COUNT_NBINS)
-        summary['h_event_count_hi'] = np.arange(EVENT_COUNT_NBINS) + 1
+        summary['h_event_count_lo'] = np.arange(self.bins.event_count_nbins)
+        summary['h_event_count_hi'] = np.arange(self.bins.event_count_nbins) + 1
         # A4: promotion histogram bins
-        summary['h_promo_time_lo'] = PROMOTION_TIME_BINS[:-1]
-        summary['h_promo_time_hi'] = PROMOTION_TIME_BINS[1:]
+        summary['h_promo_time_lo'] = self.bins.promotion_time[:-1]
+        summary['h_promo_time_hi'] = self.bins.promotion_time[1:]
         # A5: promotion planet-histogram bins
-        summary['h_phist_count_lo'] = PROMOTION_PHIST_BINS[:-1]
-        summary['h_phist_count_hi'] = PROMOTION_PHIST_BINS[1:]
+        summary['h_phist_count_lo'] = self.bins.promotion_phist[:-1]
+        summary['h_phist_count_hi'] = self.bins.promotion_phist[1:]
         # B: Rp/L histogram low/hi bin boundaries
         #     note, this parameterization is the same size as the data,
         #     so it works well with CSV
@@ -2709,13 +2539,13 @@ class EnsembleSummary(object):
         summary['h_L_lo']  = binner.L_lo.ravel()
         summary['h_L_hi']  = binner.L_hi.ravel()
         # B2: earth char count bins
-        summary['h_earth_char_count_lo'] = EARTH_CHAR_COUNT_BINS[:-1]
-        summary['h_earth_char_count_hi'] = EARTH_CHAR_COUNT_BINS[1:]
+        summary['h_earth_char_count_lo'] = self.bins.earth_char_count[:-1]
+        summary['h_earth_char_count_hi'] = self.bins.earth_char_count[1:]
 
         # C: visit-count bins
         #    again, keep it the same size as the data (data is found elsewhere)
         #    this is generated as a special case of the basic summarizer-function
-        dummy_sim = SimulationRun(None)
+        dummy_sim = SimulationRun(None, bins=self.bins)
         summary['h_visit_bins'] = dummy_sim.summarize_revisits()['h_visit_bins']
         # D: star characteristics
         #    one value will be supplied for each characteristic, for each star
@@ -3607,10 +3437,10 @@ def expand_infiles(drm):
 def main(args):
     print('%s: Loading %d file patterns.' % (args.progname, len(args.infile)))
     args.sim_info = load_exosims_sim(args)
-    UPDATE_GLOBALS(args.sim_info)
+    args.bins = ReductionBins.from_sim_info(args.sim_info)
     # the promotion histograms at T1/T2 sum the first INX monthly bins of mission time
-    n_month = len(MISSION_TIME_BINS) - 1
-    for name, inx in (('T1', PROMOTION_PHIST_T1_INX), ('T2', PROMOTION_PHIST_T2_INX)):
+    n_month = len(args.bins.mission_time) - 1
+    for name, inx in (('T1', args.bins.promotion_phist_t1_inx), ('T2', args.bins.promotion_phist_t2_inx)):
         if inx > n_month:
             print(f'{args.progname}: Warning: missionLife = {args.sim_info["missionLife"]} yr has {n_month} monthly bins; '
                   f'{name} promotion histogram (index {inx}) covers only the full mission.')
@@ -3713,7 +3543,7 @@ if __name__ == '__main__':
         os.makedirs(directory, exist_ok=True)
 
     # load local reduction parameters
-    # (note: configuration w/r/t job specs is in UPDATE_GLOBALS())
+    # (note: bins that depend on the job specs are set up in main())
     args.reduce_config = utils.load_reduce_config(Path(args.sim_dir), log_origin=args.progname)
     if args.reduce_config is None:
         print(f'{args.progname}: No local reduction config file ({utils.REDUCTION_CONFIG})')
