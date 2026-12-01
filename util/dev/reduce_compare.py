@@ -29,8 +29,9 @@ Every reduce output file in BASE_DIR must exist in NEW_DIR with the same name, a
   identical strings.  Files listed in VOLATILE_FIELDS skip those columns.
 * Gzipped CSV (the per-row list tables): rows are compared as a multiset (sorted),
   because their order follows the order DRMs were processed in.
-* reduce-pool.json: the same key set, and leaves compared as above; lists of records
-  are compared as a multiset.
+* reduce-pool.json: every key in BASE_DIR's must be present, and leaves compared as
+  above; lists of records are compared as a multiset.  Keys only in NEW_DIR's are
+  reported, but are not failures (the pool is a superset dump).
 * Other reduce-*.json files (script, outspec copies): identical content.
 
 Extra files in NEW_DIR are reported but are not failures.
@@ -202,6 +203,12 @@ class Comparer:
             j2 = json.load(f)
         bad = []
         self.compare_tree(j1, j2, '', bad)
+        # keys added in the new pool are additive, so not failures; report them
+        extra = [p for p, a, b in bad if b == 'extra in new']
+        bad = [x for x in bad if x[2] != 'extra in new']
+        if extra:
+            print(f'note  {os.path.basename(fn_new)}: {len(extra)} keys only in new: '
+                  + ', '.join(p.lstrip('.') for p in extra[:8]) + (' ...' if len(extra) > 8 else ''))
         if bad:
             lines = [f'{len(bad)} mismatched leaves']
             for p, a, b in bad[:self.max_show]:

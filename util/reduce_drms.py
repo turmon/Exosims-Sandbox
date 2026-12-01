@@ -140,7 +140,10 @@ from functools import reduce
 # this import must work: fail fast if it doesn't
 from reduce_drm_tools.PlanetBins import RpLBins
 from reduce_drm_tools import utils
+from reduce_drm_tools.utils import np_force_string, round_sigfig
 from reduce_drm_tools.bins import ReductionBins
+from reduce_drm_tools import framework
+from reduce_drm_tools.registry import build_analyses
 from reduce_drm_tools.drm_format import (
     CHAR_BANDS, is_det, det_entry, is_char, char_entries,
     has_char_info, get_char_time, char_within_band)
@@ -161,36 +164,11 @@ DEBUG = ''
 # number of CPUs
 N_CPU = mproc.cpu_count()
 
-# Significant figures for the floats in the two per-row list tables, the
-# earth-char list and the planet population.  These tables have a row per
-# attempt or per planet, rather than per bin, so their digits are most of
-# their bytes -- and 4 is already beyond the precision of a population draw or
-# a photometric estimate.
-LIST_TABLE_SIGFIGS = 4
-
 ########################################
 ###
 ###  Utility Functions
 ###
 ########################################
-
-def np_force_string(x):
-    r'''Convert np bytes_ array to a string array, if possible.
-
-    Context: When Python3 reads a Python2 pickle with numpy strings, they will be
-    bytes (i.e., encoded).  Before writing these strings (like star names) to CSV,
-    we want them all to be python strings (but not unicode, which the csv-writer
-    does not support).  We need to wrap in try/catch because for Python3 reading 
-    Python3 pickles, these objects are already strings, and there is no decoding.
-    '''
-    try:
-        return np.char.decode(x)
-    except:
-        return x
-
-def round_sigfig(x, digits=LIST_TABLE_SIGFIGS):
-    r'''Round x to the given number of significant figures.'''
-    return float('%.*g' % (digits, x))
 
 # Fiddly helper function for JSON output
 def array_encoder(obj):
@@ -357,11 +335,9 @@ class SimulationRun(object):
         Otherwise, returns the number of stars with the number of total visits
         falling into each visit-range bin.'''
 
-        # maximum number of visits to histogram
-        N_visit_max = 25
-        # corresponding bin-boundaries -- includes upper boundary
-        #   thus, visit_bins[-1] == N_visit_max
-        visit_bins = np.arange(N_visit_max+1)
+        # bin-boundaries -- includes upper boundary, the maximum number of
+        # visits to histogram (25), so visit_bins[-1] == N_visit_max
+        visit_bins = self.bins.visit_count
         # flag value to allow returning just the (lower) bin boundaries as a special case
         #   this is [0:N_visit_max-1]
         # Note: this is disabled -- we just put the bins in the return value in all cases
@@ -2329,50 +2305,16 @@ class SimulationRun(object):
         return rv
 
 
-    def summarize(self, econo=True):
-        r'''Find the summary of the sim as a dictionary held within the object.
+    def summarize(self, analyses, econo=True):
+        r'''Summarize the sim by running each analysis on it.
 
-        The convention is that the summary is built up by calling a series of analytic
-        routines, each of which returns a dictionary of summary information.  The overall
-        summary dictionary is a union of each individual summary.
+        Returns a dict of dicts: one dict of results per analysis, by analysis name.
         If econo, delete the DRM and keep only the summary.'''
-        # this dict holds reductions for the current sim
-        summary = {}
-        # fold in summary of yield (det/char, all/exo-earth, red/blue)
-        summary.update(self.yield_analysis())
-        # fold in summary of yield-vs-time (det/char, all/exo-earth, red/blue)
-        summary.update(self.yield_time_analysis())
-        # fold in summary of resource use (fuel, integration time)
-        summary.update(self.resource_analysis())
-        # fold in delta-v vs time (related to fuel)
-        summary.update(self.delta_v_analysis())
-        # fold in star-visit timeline
-        summary.update(self.visit_time_analysis())
-        # fold in summary of revisits-vs-time
-        summary.update(self.summarize_revisits())
-        # fold in per-star summary of yield, tInt
-        summary.update(self.per_star_yield())
-        # fold in the planet-by-planet population and its yield
-        summary.update(self.per_planet_yield())
-        # fold in event durations
-        summary.update(self.event_analysis())
-        # fold in event counts
-        summary.update(self.count_events())
-        # fold in target promotion summaries
-        summary.update(self.promotion_analysis())
-        # fold in per-star promotion summary
-        summary.update(self.per_star_promotion())
-        # fold in "funnel" promotion and deep-dive summaries
-        summary.update(self.funnel_analysis())
-        # fold in "detfunnel" detection summary
-        summary.update(self.det_funnel_analysis())
+        summary = framework.run_analyses(analyses, self)
         # delete the base data if asked
         if econo:
             self.drm = None
             self.spc = None
-        # keep a reference in the object (possibly not advisable?)
-        self.summary = summary
-        # also return the summary-dictionary
         return summary
 
 
@@ -2392,7 +2334,9 @@ def outer_load_and_reduce(f, args=None):
     # NB: bins travel in args, so a spawned worker sees the values set in main()
     sim = SimulationRun(f, sim_info=args.sim_info if args else {},
                         bins=args.bins if args else None)
-    return sim.summarize()
+    # build the analyses here, in the worker: they are never pickled
+    analyses = build_analyses(args.reduce_config if args else None)
+    return sim.summarize(analyses)
 
 class EnsembleSummary(object):
     r'''Compute, store, and dump summary information for an ensemble of many simulations.'''
@@ -2405,7 +2349,6 @@ class EnsembleSummary(object):
         self.bins = args.bins
         self.sim_files = sim_files
         self.Ndrm_actual = len(sim_files) # = 0 if no sims
-        self.auto_keys = dict() # automatically handled keys for each analysis phase
         # load on __init__ vs. load on reduce
         if lazy:
             # lazy => load the sims only when doing the reduce()
@@ -2426,288 +2369,31 @@ class EnsembleSummary(object):
         else:
             self.sims = sims
 
-    def get_key_family_attrs(self, reductions, key):
-        r'''Pool the attrs named by the given key (the key family) across all reductions.'''
-        attr_set = set()
-        for r in reductions:
-            # r.get(): allow processing to continue if the family was not present
-            # 2024: but, processing still may not continue to completion
-            attr_set.update(set(r.get(key, [])))
-        # ensure the order is deterministic
-        return list(sorted(attr_set))
-
-    def get_attr_null_value(self, attr, valid_value):
-        r'''Utility, return the null value for the attribute named attr.
-
-        The null value is the value which, when averaged in with valid values, will produce
-        the correct ensemble mean in the case where the underlying run didn't have that
-        attribute.  Not having an attribute happens currently for multi-band char, for which 
-        some runs do not have any chars done in the red band (for example), but other runs
-        do.  Affected attributes seen in this routine are:
-
-           exoE_char_{full,part,snr}_B
-           h_RpL_char_{full,part,snr}_B
-           h_time_char_{full,part}_{allplan,earth}_{cume,revi}_B
-
-        where, B is a band that could be 'union' or 'red'.  In this case, the
-        exoE_* parameters are float's, while the h_time_... are np.ndarray's.
-        '''
-        if isinstance(valid_value, float):
-            # float or np.float -- e.g., exoEarth char count or SNR
-            if 'snr' in attr:
-                return np.nan # NaN's are not counted in the mean, it's formally a 0/0
-            else:
-                return 0.0
-        elif isinstance(valid_value, np.ndarray):
-            # this will have the correct shape
-            if 'snr' in attr:
-                return np.nan * valid_value
-            else:
-                return 0.0 * valid_value # this is non-NaN
-        else:
-            assert False, 'Unknown type for missing value in %s' % attr
-
-    def reduce_only(self):
-        r'''Make reductions as a list-of-dicts, one per sim.  
-
-        NOTE: This routine is obsolete.
-        We now prefer to load-and-reduce each sim, rather than loading all sims 
-        and then reducing them all.
-        '''
-        reductions = [sim.summarize() for sim in self.sims]
-        # re-group, and then accumulate the above reductions across DRMs
-        # result is a dict containing reduced data, stored as self.summary
-        self.regroup_and_accum(reductions)
-        # set up pass-thru entries so they can be dumped with the rest
-        self.insert_static_entries()
-
     def load_and_reduce(self):
-        r'''Load sim drm/spc, reduce each sim, accumulate summaries across sims.
-
-        Each dict gives one summary statistic over that single sim.'''
+        r'''Load sim drm/spc, reduce each sim, accumulate summaries across sims.'''
 
         # In general, creates a pool of workers (separate unix processes)
         # (but: if jobs <= 1, it uses ordinary python map() and does no multiprocessing)
         with WorkerMap(self.args.jobs) as map_function:
             # map the load-and-reduce function over each file
-            # reductions is a list of dicts containing summaries
+            # reductions is a list (one per sim) of dicts-of-dicts (one per analysis)
             # Note: for python3, need to ensure we materialize the list
             reductions = list(map_function(partial(outer_load_and_reduce, args=self.args),
                                       self.sim_files))
-        # hacky fix for no-drm case
-        if len(self.sim_files) == 0:
-            reductions = [outer_load_and_reduce(None)]
-        # re-group, and then accumulate the above reductions across sims
-        # result is a dict containing reduced data, stored as self.summary
+        # accumulate the above reductions across sims, into the object state
         self.regroup_and_accum(reductions)
-        # set up pass-thru entries so they can be dumped with the rest
-        self.insert_static_entries()
-
-    def insert_static_entries(self):
-        r'''Insert extra values, that are pass-thru's from other sources, to the summary.
-
-        The distinction from the other values is that these values are not means, 
-        quantiles, et., across the DRM ensemble.'''
-        # to extract values
-        binner = RpLBins()
-        # start empty
-        summary = {}
-        # A1: detection time bins, lo + hi
-        summary['h_det_time_lo'] = self.bins.mission_time[:-1]
-        summary['h_det_time_hi'] = self.bins.mission_time[1:]
-        # A2: resolutions of event duration bins (same length)
-        summary['h_event_b0_duration_lo'] = self.bins.duration_b0[:-2]
-        summary['h_event_b0_duration_hi'] = self.bins.duration_b0[1:-1]
-        summary['h_event_b1_duration_lo'] = self.bins.duration_b1[:-2]
-        summary['h_event_b1_duration_hi'] = self.bins.duration_b1[1:-1]
-        summary['h_event_b2_duration_lo'] = self.bins.duration_b2[:-2]
-        summary['h_event_b2_duration_hi'] = self.bins.duration_b2[1:-1]
-        # A3: event count bins
-        summary['h_event_count_lo'] = np.arange(self.bins.event_count_nbins)
-        summary['h_event_count_hi'] = np.arange(self.bins.event_count_nbins) + 1
-        # A4: promotion histogram bins
-        summary['h_promo_time_lo'] = self.bins.promotion_time[:-1]
-        summary['h_promo_time_hi'] = self.bins.promotion_time[1:]
-        # A5: promotion planet-histogram bins
-        summary['h_phist_count_lo'] = self.bins.promotion_phist[:-1]
-        summary['h_phist_count_hi'] = self.bins.promotion_phist[1:]
-        # B: Rp/L histogram low/hi bin boundaries
-        #     note, this parameterization is the same size as the data,
-        #     so it works well with CSV
-        summary['h_Rp_lo'] = binner.Rp_lo.ravel()
-        summary['h_Rp_hi'] = binner.Rp_hi.ravel()
-        summary['h_L_lo']  = binner.L_lo.ravel()
-        summary['h_L_hi']  = binner.L_hi.ravel()
-        # B2: earth char count bins
-        summary['h_earth_char_count_lo'] = self.bins.earth_char_count[:-1]
-        summary['h_earth_char_count_hi'] = self.bins.earth_char_count[1:]
-
-        # C: visit-count bins
-        #    again, keep it the same size as the data (data is found elsewhere)
-        #    this is generated as a special case of the basic summarizer-function
-        dummy_sim = SimulationRun(None, bins=self.bins)
-        summary['h_visit_bins'] = dummy_sim.summarize_revisits()['h_visit_bins']
-        # D: star characteristics
-        #    one value will be supplied for each characteristic, for each star
-        #    we pass each property through prefixed by "star_"
-        star_attrs = [('Name', 'star_Name', np_force_string),
-                      ('L',    'star_L',    strip_units),
-                      ('dist', 'star_dist', strip_units),
-                      ('Spec', 'star_Spec', np_force_string)]
-        if self.Ndrm_actual > 0:
-            # there was at least one real DRM -> at least one real SPC
-            # it was saved within the ensemble
-            spc1 = self.spc
-            for attr_old, attr_new, converter in star_attrs:
-                summary[attr_new] = converter(spc1[attr_old])
-        else:
-            # put something there
-            for attr_old, attr_new, converter in star_attrs:
-                summary[attr_new] = []
-        summary['star_sInd'] = np.arange(self.Nstar)
-        # place the entries in the root object
-        self.summary.update(summary)
 
     def regroup_and_accum(self, reductions):
-        r'''Accumulate various summaries across the ensemble.
+        r'''Accumulate the per-sim analysis results across the ensemble.
 
-        Nothing is returned: result is placed in the object state.'''
-        
-        # 0a: Make the list of attributes to accumulate
-        # TODO: eliminate the copy-pasted key-lists such as below
-        # by using the auto-keys mechanism in (0b) below
-        attrs = [
-            # NB: these 3 attr's are computed in yield_analysis()
-            # 'h_det_time_all', 'h_det_time_unq', 'h_det_time_rev',
-            # attr's computed in yield_analysis
-            # earth-char histograms as a function of #chars
-            'h_earth_char_all', 'h_earth_xchar_all', 'h_earth_char_strict',
-            ]
-        # 0b: add in auto-generated keys, using a key family name convention
-        #     - this flows information from reductions into attrs and self.auto_keys
-        #     - The "auto_keys" property is used later, when writing values out.
-        #     - Note: not all keys may be common across all reductions, because
-        #     of dynamic keys (multi-band chars).  So we pool keys across all reductions.
-        #     This affects '_yield_time_keys', for instance.
-        attrs_auto = []
-        for key_family in ('event_count', 'event_analysis', 'promo_count', 'promo_phist',
-                               'funnel', 'detfunnel', 
-                               'per_star_yield', 'per_star_promotion', 'resource_analysis',
-                               'summarize_revisits', 'visit_time', 
-                               'earth_char', 'planet_pop', 'yield_time', 'target_depletion', 
-                               'radlum', 'earth', 'delta_v'):
-            # e.g., all 'promo_count' attrs are found by looking up '_promo_count_keys' in reductions
-            attrs_new = self.get_key_family_attrs(reductions, '_%s_keys' % key_family)
-            attrs_auto.extend(attrs_new)
-            self.auto_keys[key_family] = attrs_new
-        attrs.extend(attrs_auto)
-            
-        # FIXME: replace this with auto-generated keys, as above
-        # 0c: add dynamic attrs due to per-band chars
-        # determine which bands are present
-        char_bands_seen = set()
-        for r in reductions:
-            char_bands_seen.update(r['char_bands_seen'])
-        char_bands_seen = list(sorted(char_bands_seen)) # make the order deterministic
-        for band in char_bands_seen:
-            # per-band chars
-            for attr in ('h_RpL_char_full', 'h_RpL_char_part', 'h_RpL_char_snr'):
-                attrs.append(attr + '_' + band)
-            # per-band chars, exo-Earth
-            for attr in ('exoE_char_full', 'exoE_char_part', 'exoE_char_snr'):
-                attrs.append(attr + '_' + band)
-        # 1: transpose the reductions from [drm][attribute] to [attribute][drm]
-        #   Then, below, we then flatten along the final index, [drm].
-        #   Because of dynamic attrs above, not all attrs may be in all DRMs
-        # accum: dictionary of lists, indexed by attr
-        accum = defaultdict(list)
-        place_holder = {'Value': 'Unknown'} # this token is inserted when the reduction is not present
-        # skipped: dictionary of run-numbers, indexed by attr
-        skipped = defaultdict(list)
-        for run_num, r in enumerate(reductions):
-            for attr in attrs:
-                if attr in r:
-                    accum[attr].append(r[attr])
-                else:
-                    accum[attr].append(place_holder) # fill in later
-                    skipped[attr].append(run_num)
-        if len(skipped) > 0:
-            skipped_runs = list(reduce(lambda runs, runs_new: runs.union(set(runs_new)), six.itervalues(skipped), set()))
-            print('Warning: Some attributes (%d of %d) were not present in some runs (%d of %d).' % (
-                len(skipped), len(attrs), len(skipped_runs), len(reductions)))
-            if VERBOSITY:
-                print('Attrs = ' + ', '.join(skipped))
-        for attr in skipped:
-            # find a non-placeholder value in that attribute's values
-            valid_value = None
-            for result in accum[attr]:
-                if result is not place_holder:
-                    valid_value = result
-                    break
-            assert valid_value is not None, 'Attribute "%s" skipped in all runs' % attr
-            # replace the place-holders with a value of the proper shape (we have naked floats and np.ndarray's)
-            null_value = self.get_attr_null_value(attr, valid_value)
-            #   NB: this works for all skippable values except SNR, but the "null" value may not
-            #   always be 0 * v where v is a valid value.  Note in particular that
-            for run_num in skipped[attr]:
-                assert accum[attr][run_num] is place_holder, 'Empty-attribute fill-in logic error'
-                accum[attr][run_num] = null_value
-        # 2: take means, std's, quantiles of the various attributes
-        #    some QOIs can have NaNs (eg, char_snr => from empty RpL bins;
-        #    h_star_det_earth_frac => from stars without Earths)
-        summary = {}
-        #np.set_printoptions(precision=3) # for interactive debugging
-        for attr in attrs:
-            # shortcut for attributes that are not collapsed with a mean, std, etc.
-            if attr.endswith('_list'):
-                # flatten list-of-lists
-                summary[attr] = [item for sublist in accum[attr] for item in sublist]
-                continue
-            # suppress "empty slice" warnings
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", category=RuntimeWarning)
-                summary[attr + '_mean'] = np.nanmean(accum[attr], axis=0)
-                # ddof=1: we're estimating the mean separately, and want Nobs=1 => no std
-                summary[attr + '_std']  = np.nanstd( accum[attr], axis=0, ddof=1)
-                # number of non-NaN entries in each bin of the above averages (a vector)
-                N_valid = np.sum(np.isfinite(accum[attr]), axis=0)
-                summary[attr + '_nEns'] = N_valid
-                # sem = standard error of the _mean above
-                # this is generally a vector divided by a vector; in case of 0 or 1
-                # observation it will (correctly) be NaN/0 or NaN/1 => NaN.
-                summary[attr + '_sem']  = summary[attr + '_std'] / np.sqrt(N_valid)
-                # find q, then stop suppressing RuntimeWarnings
-                # this emits a warning when a given slice is all-nan, which is not a problem
-                q = np.nanpercentile(accum[attr], [25,50,75], axis=0) # skips NaN
-            # scalar attributes (exoE_char_snr) will yield 1d results,
-            # and 2d indexing will error out - fix it with try/except
-            try:
-                summary[attr + '_q25'] = q[0,:]
-                summary[attr + '_q50'] = q[1,:] # median
-                summary[attr + '_q75'] = q[2,:]
-            except IndexError:
-                if len(q) == 0:
-                    q = np.zeros(3) + np.nan # happens for 0-sim runs
-                summary[attr + '_q25'] = q[0]
-                summary[attr + '_q50'] = q[1] # median
-                summary[attr + '_q75'] = q[2]
-        
-        # unique detections and characterizations are handled separately
-        if len(reductions) > 0:
-            summary['dets_unique_mean'] = (1.0 *
-                            sum([len(r['dets_unique' ]) for r in reductions])) / len(reductions)
-            summary['chars_unique_mean'] = (1.0 *
-                            sum([len(r['chars_unique']) for r in reductions])) / len(reductions)
-            summary['chars_strict_mean'] = (1.0 *
-                            sum([len(r['chars_strict']) for r in reductions])) / len(reductions)
-        else:
-            summary['dets_unique_mean' ] = 0
-            summary['chars_unique_mean'] = 0
-            summary['chars_strict_mean'] = 0
-
-        # record these summaries in the object
-        self.summary = summary
-        self.char_bands_seen = char_bands_seen
+        Nothing is returned: results are placed in the object state:
+          self.keys, self.results: per-analysis result keys, and ensemble summaries
+          self.summary: all the above summaries, plus bin columns, in one flat dict'''
+        self.analyses = build_analyses(self.args.reduce_config)
+        self.env = framework.EnsembleInfo(bins=self.bins, spc=self.spc,
+                                          Nstar=self.Nstar, n_drm=self.Ndrm_actual)
+        self.keys, self.results = framework.accumulate(self.analyses, reductions)
+        self.summary = framework.flat_summary(self.analyses, self.keys, self.results, self.env)
 
 
     def extract_extras(self, reduce_config):
@@ -2742,55 +2428,7 @@ class EnsembleSummary(object):
     def dump(self, args):
         r'''Dump reduced data to files.'''
 
-        def ensure_permissions(fn):
-            r'''Ensure correct permissions on the named data file.  
-            We use rw-rw-r-- = 664 (octal), to allow group-write.'''
-            try:
-                os.chmod(fn, 0o664)
-            except OSError:
-                pass # e.g., don't own the file
-
-        def dump_list_table(name, data):
-            r'''Write one per-row list table: gzipped CSV, with the field
-            names taken from the records themselves.
-
-            The two such tables (the earth-char list, the planet population)
-            hold a row per attempt or per planet rather than per bin, so they
-            are the large reduction outputs, and the only ones gzipped.
-            Readers find either spelling through resolve_csv_path(), in
-            plot_drm_gallery/common_style.py.
-
-            With no records there are no field names, and the file holds just
-            a blank header line.  That is deliberate: every reader treats such
-            a file as nothing-to-plot and carries on, whereas omitting the
-            file entirely would be indistinguishable from a reduction that
-            failed before reaching this point.'''
-            fn = args.outfile % (name, 'csv.gz')
-            print('\tDumping to %s' % fn)
-            # a plain .csv here is an earlier reduction's, and readers prefer
-            # it to the .gz, so it would silently shadow what we write now
-            fn_stale = args.outfile % (name, 'csv')
-            if os.path.exists(fn_stale):
-                print('\tRemoving superseded %s' % fn_stale)
-                os.remove(fn_stale)
-            fields = list(data[0].keys()) if data else []
-            with gzip.open(fn, 'wt', newline='') as csvfile:
-                w = csv.DictWriter(csvfile, fieldnames=fields)
-                w.writeheader()
-                for row in data:
-                    w.writerow(row) # dictionary mapping field -> value
-            ensure_permissions(fn)
-
-        # Implementation note:
-        # The scheme used for dumping to each file is to define a list of QOIs, or
-        # "quantities of interest", such as "exo-Earth full characterizations".
-        # Then, a list of metrics-to-be-dumped is made by appending a series
-        # of metrics ("_mean", "_std") to each QOI.  The CSV contains one column
-        # for each QOI + metric combination.
-
-        # basic summary statistics: mean, standard deviation, standard error of the mean
-        # number of items in the cross-ensemble average
-        basic_stats = ('mean', 'std', 'sem', 'nEns')
+        ensure_permissions = framework.ensure_permissions
 
         # 0: metadata and scalars
         # reduce-info.csv is the make target (sentinel) for the whole reduction,
@@ -2829,398 +2467,8 @@ class EnsembleSummary(object):
                     # fields from config-reduce, possibly empty
                     )
 
-        # 0b: exo-Earth (scalars)
-        fn = args.outfile % ('earth', 'csv')
-        print('\tDumping to %s' % fn)
-        # stuff to appear first
-        # TODO: might want an overall count here (det_main + det_alt)?
-        #       (for now, trust downstream code to add them itself)
-        earth_fields = []
-        # qoi = quantities-of-interest
-        # compose the names of more fields to save -- originally these had no quantiles
-        #   these are created by the analysis() routine and relayed to here
-        #   (we modify it, so make a copy)
-        earth_qoi = copy.copy(self.auto_keys.get('earth', []))
-        # to this, append per-band characterization QOIs
-        for band in self.char_bands_seen:
-            earth_qoi.append('exoE_char_full_' + band)
-            earth_qoi.append('exoE_char_part_' + band)
-            earth_qoi.append('exoE_char_snr_'  + band)
-        # supply quantiles for everything
-        earth_fields.extend([ (x + '_' + y)
-                              for x in earth_qoi
-                              for y in basic_stats + ('q25', 'q50', 'q75')])
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=earth_fields)
-            w.writeheader()
-            # dictionary mapping field -> value -- everything is a scalar here
-            d = {f:self.summary[f] for f in earth_fields}
-            w.writerow(d)
-        ensure_permissions(fn)
-
-        # 1: yield and resources vs. mission elapsed time
-        fn = args.outfile % ('times', 'csv')
-        print('\tDumping to %s' % fn)
-        # make the bins appear first
-        time_fields = ['h_det_time_lo', 'h_det_time_hi']
-        # qoi = quantities-of-interest
-        time_qoi = (
-            self.auto_keys.get('delta_v', []) +
-            self.auto_keys.get('resource_analysis', []))
-        # compose the names of all other fields to be saved
-        time_fields.extend([ (x + '_' + y)
-                           for x in time_qoi
-                           for y in basic_stats])
-        time_len = len(self.summary[time_fields[0]])
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=time_fields)
-            w.writeheader()
-            for i in range(time_len):
-                # dictionary mapping field -> value
-                d = {f:self.summary[f][i] for f in time_fields}
-                w.writerow(d)
-        ensure_permissions(fn)
-
-        # 2: radius-luminosity histograms
-        fn = args.outfile % ('radlum', 'csv')
-        print('\tDumping to %s' % fn)
-        # start making list of all fields-names to save
-        #  make the bins appear first
-        radlum_fields = ['h_Rp_lo', 'h_Rp_hi', 'h_L_lo', 'h_L_hi']
-        # compose the names of more fields to save -- originally these had no quantiles
-        #   these are created by the analysis() routine and relayed to here
-        #   (we modify it, so make a copy)
-        radlum_qoi = copy.copy(self.auto_keys.get('radlum', []))
-        # add more names
-        for band in self.char_bands_seen:
-            radlum_qoi.append('h_RpL_char_full_' + band)
-            radlum_qoi.append('h_RpL_char_part_' + band)
-        radlum_fields.extend([ (x + '_' + y)
-                              for x in radlum_qoi
-                              for y in basic_stats + ('q25', 'q50', 'q75')])
-        # yet more field names - these have quantiles
-        radlum_qoi = []
-        for band in self.char_bands_seen:
-            radlum_qoi.append('h_RpL_char_snr_' + band)
-        radlum_fields.extend([ (x + '_' + y)
-                              for x in radlum_qoi
-                              for y in basic_stats + ('q25', 'q50', 'q75')])
-        # write them
-        radlum_len = len(self.summary[radlum_fields[0]])
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=radlum_fields)
-            w.writeheader()
-            for i in range(radlum_len):
-                # dictionary mapping field -> value
-                d = {f:self.summary[f][i] for f in radlum_fields}
-                w.writerow(d)
-        ensure_permissions(fn)
-
-        # 2.5: Earth-char-count histograms
-        fn = args.outfile % ('earth-char-count', 'csv')
-        print('\tDumping to %s' % fn)
-        # make list of all fields-names to save
-        #  make the bins appear first
-        earth_char_count_fields = ['h_earth_char_count_lo', 'h_earth_char_count_hi']
-        # more fields to save
-        earth_char_count_qoi = [
-            'h_earth_char_all',
-            'h_earth_xchar_all',
-            'h_earth_char_strict',
-            ]
-        earth_char_count_fields.extend([ (x + '_' + y)
-                                             for x in earth_char_count_qoi
-                                             for y in basic_stats])
-        # write them
-        earth_char_count_len = len(self.summary[earth_char_count_fields[0]])
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=earth_char_count_fields)
-            w.writeheader()
-            for i in range(earth_char_count_len):
-                # dictionary mapping field -> value
-                d = {f:self.summary[f][i] for f in earth_char_count_fields}
-                w.writerow(d)
-        ensure_permissions(fn)
-
-        # 3: revisits-by-stars
-        fn = args.outfile % ('visits', 'csv')
-        print('\tDumping to %s' % fn)
-        # compose the names of all fields to be saved
-        # make the bins appear first
-        visit_fields = ['h_visit_bins']
-        # qoi = quantities-of-interest
-        visit_qoi = self.auto_keys.get('summarize_revisits', [])
-        # add the names of more fields to be saved
-        visit_fields.extend([ (x + '_' + y)
-                              for x in visit_qoi
-                              for y in basic_stats + ('q25', 'q50', 'q75')])
-        visit_len = len(self.summary[visit_fields[0]])
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=visit_fields)
-            w.writeheader()
-            for i in range(visit_len):
-                # dictionary mapping field -> value
-                d = {f:self.summary[f][i] for f in visit_fields}
-                w.writerow(d)
-        ensure_permissions(fn)
-
-        # 4: per-star yield, t_int, etc.
-        fn = args.outfile % ('star-target', 'csv')
-        print('\tDumping to %s' % fn)
-        # compose the names of all fields to be saved
-        # make the names and other star properties appear first
-        star_target_fields = ['star_sInd', 'star_Name', 'star_L', 'star_dist', 'star_Spec']
-        # qoi = quantities-of-interest
-        # set up in two routines, per_star_yield()/..._promotion(), and relayed to here
-        star_target_qoi = (
-            self.auto_keys.get('per_star_yield', []) +
-            self.auto_keys.get('per_star_promotion', []))
-        # add the names of more fields to be saved
-        # (now using std in javascript plot widget)
-        star_target_fields.extend([ (x + '_' + y)
-                              for x in star_target_qoi
-                              for y in basic_stats])
-        star_target_len = len(self.summary[star_target_fields[0]])
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=star_target_fields)
-            w.writeheader()
-            for i in range(star_target_len):
-                # dictionary mapping field -> value
-                d = {f:self.summary[f][i] for f in star_target_fields}
-                w.writerow(d)
-        ensure_permissions(fn)
-
-        # 5: event durations
-        fn = args.outfile % ('events', 'csv')
-        print('\tDumping to %s' % fn)
-        # compose the names of all fields to be saved
-        # make the bins appear first
-        event_fields = ['h_event_b0_duration_lo', 'h_event_b0_duration_hi',
-                        'h_event_b1_duration_lo', 'h_event_b1_duration_hi',
-                        'h_event_b2_duration_lo', 'h_event_b2_duration_hi']
-        # qoi = quantities-of-interest
-        # set up in event_analysis() and relayed to here
-        event_qoi = self.auto_keys.get('event_analysis', [])
-        # add the names of more fields to be saved
-        # add quantiles for durations, which may have large values
-        event_fields.extend([ (x + '_' + y)
-                              for x in event_qoi
-                              for y in basic_stats + ('q25', 'q50', 'q75')])
-        event_len = len(self.summary[event_fields[0]])
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=event_fields)
-            w.writeheader()
-            for i in range(event_len):
-                # dictionary mapping field -> value
-                d = {f:self.summary[f][i] for f in event_fields}
-                w.writerow(d)
-        ensure_permissions(fn)
-
-        # 5: event counts (as histograms)
-        fn = args.outfile % ('event-counts', 'csv')
-        print('\tDumping to %s' % fn)
-        # compose the names of all fields to be saved
-        # make the bins appear first
-        event_count_fields = ['h_event_count_lo', 'h_event_count_hi']
-        # set up in count_events() and relayed to here
-        event_count_qoi = self.auto_keys.get('event_count', [])
-        # add the names of more fields to be saved
-        event_count_fields.extend([ (x + '_' + y)
-                                for x in event_count_qoi
-                                for y in basic_stats])
-        event_count_len = len(self.summary[event_count_fields[0]])
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=event_count_fields)
-            w.writeheader()
-            for i in range(event_count_len):
-                # dictionary mapping field -> value
-                d = {f:self.summary[f][i] for f in event_count_fields}
-                w.writerow(d)
-        ensure_permissions(fn)
-
-        # 6A: planet promotion counts (each QOI is a function of time)
-        fn = args.outfile % ('promote', 'csv')
-        print('\tDumping to %s' % fn)
-        # compose the names of all fields to be saved
-        # make the bins appear first
-        promo_fields = ['h_promo_time_lo', 'h_promo_time_hi']
-        # qoi = quantities-of-interest
-        #   these are created by the promotion_analysis() routine and relayed to here
-        promo_qoi = self.auto_keys.get('promo_count', [])
-        # add the names of more fields to be saved
-        promo_fields.extend([ (x + '_' + y)
-                                for x in promo_qoi
-                                for y in basic_stats + ('q25', 'q50', 'q75')])
-        promo_len = len(self.summary[promo_fields[0]])
-        # allow to skip if the promotion analysis could not be done.
-        if promo_fields[-1] in self.summary:
-            with open(fn, 'w') as csvfile:
-                w = csv.DictWriter(csvfile, fieldnames=promo_fields)
-                w.writeheader()
-                for i in range(promo_len):
-                    # dictionary mapping field -> value
-                    d = {f:self.summary[f][i] for f in promo_fields}
-                    w.writerow(d)
-            ensure_permissions(fn)
-        else:
-            print('\tDump to %s: skipped.' % fn)
-            
-        # 6B: planet promotion planet-count histograms
-        # (each QOI is a histogram of counts, at a handful of pre-chosen time slices)
-        fn = args.outfile % ('promote-hist', 'csv')
-        print('\tDumping to %s' % fn)
-        # compose the names of all fields to be saved
-        # make the bins appear first
-        phist_fields = ['h_phist_count_lo', 'h_phist_count_hi']
-        # qoi = quantities-of-interest
-        #   these are created by the promotion_analysis() routine and relayed to here
-        phist_qoi = self.auto_keys.get('promo_phist', [])
-        # add the names of more fields to be saved
-        phist_fields.extend([ (x + '_' + y)
-                                for x in phist_qoi
-                                for y in ('mean', )])
-        phist_len = len(self.summary[phist_fields[0]])
-        # allow to skip if the promotion analysis could not be done.
-        if phist_fields[-1] in self.summary:
-            with open(fn, 'w') as csvfile:
-                w = csv.DictWriter(csvfile, fieldnames=phist_fields)
-                w.writeheader()
-                for i in range(phist_len):
-                    # dictionary mapping field -> value
-                    d = {f:self.summary[f][i] for f in phist_fields}
-                    w.writerow(d)
-            ensure_permissions(fn)
-        else:
-            print('\tDump to %s: skipped.' % fn)
-            
-        # 7: funnel analysis (promotion, deep-dive)
-        fn = args.outfile % ('funnel', 'csv')
-        print('\tDumping to %s' % fn)
-        # compose the names of all fields to be saved
-        # initial list
-        funnel_fields = []
-        # qoi = quantities-of-interest
-        #   these are created by the funnel_analysis() routine and relayed to here
-        funnel_qoi = self.auto_keys.get('funnel', [])
-        # add the names of more fields to be saved
-        funnel_fields.extend([ (x + '_' + y)
-                                for x in funnel_qoi
-                                for y in basic_stats])
-        # NB: funnel_* quantities are scalars!
-        # funnel_len = len(self.summary[funnel_fields[0]])
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=funnel_fields)
-            w.writeheader()
-            # dictionary mapping field -> value
-            d = {f:self.summary[f] for f in funnel_fields}
-            w.writerow(d)
-        ensure_permissions(fn)
-
-        # 7.2: det_funnel analysis (allstars, promotion)
-        fn = args.outfile % ('det-funnel', 'csv')
-        print('\tDumping to %s' % fn)
-        # compose the names of all fields to be saved
-        # initial list
-        detfunnel_fields = []
-        # qoi = quantities-of-interest
-        #   these are created by the det_funnel_analysis() routine and relayed to here
-        detfunnel_qoi = self.auto_keys.get('detfunnel', [])
-        # add the names of more fields to be saved
-        detfunnel_fields.extend([ (x + '_' + y)
-                                for x in detfunnel_qoi
-                                for y in basic_stats])
-        # NB: detfunnel_* quantities are scalars!
-        # funnel_len = len(self.summary[funnel_fields[0]])
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=detfunnel_fields)
-            w.writeheader()
-            # dictionary mapping field -> value
-            d = {f:self.summary[f] for f in detfunnel_fields}
-            w.writerow(d)
-        ensure_permissions(fn)
-
-        # 8: earth-char-attempts analysis
-        # named fields for earth-char list (it's just one field in self.summary, hence [0])
-        earth_char_qoi = self.auto_keys.get('earth_char', [])[0]
-        # data for earth-char list (it's just one field in self.summary)
-        # NB: earth_char_* quantities are scalars!
-        earth_char_data = self.summary[earth_char_qoi]
-        dump_list_table('earth-char-list', earth_char_data)
-
-        # 8b: planet-population analysis
-        # named field for the planet list (it's just one field in self.summary, hence [0])
-        # the field names come from the records (see per_planet_yield)
-        planet_pop_qoi = self.auto_keys.get('planet_pop', [])
-        planet_pop_data = self.summary[planet_pop_qoi[0]] if planet_pop_qoi else []
-        dump_list_table('planet-population', planet_pop_data)
-
-        # 9: yield-vs-time analysis
-        fn = args.outfile % ('yield-time', 'csv')
-        print('\tDumping to %s' % fn)
-        # compose the names of all fields to be saved
-        # initial list, will appear first in output
-        yield_time_fields = ['h_det_time_lo', 'h_det_time_hi']
-        # qoi = quantities-of-interest
-        #   these are created by the yield_time_analysis() routine and relayed to here
-        yield_time_qoi = self.auto_keys.get('yield_time', [])
-        # add the names of more fields to be saved
-        yield_time_fields.extend([ (x + '_' + y)
-                                for x in yield_time_qoi
-                                for y in basic_stats])
-        yield_time_len = len(self.summary[yield_time_fields[0]])
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=yield_time_fields)
-            w.writeheader()
-            for i in range(time_len):
-                # dictionary mapping field -> value
-                d = {f:self.summary[f][i] for f in yield_time_fields}
-                w.writerow(d)
-        ensure_permissions(fn)
-
-        # 10: visits-vs-time analysis
-        fn = args.outfile % ('visit-time', 'csv')
-        print('\tDumping to %s' % fn)
-        # compose the names of all fields to be saved
-        # initial list, will appear first in output
-        visit_time_fields = ['h_det_time_lo', 'h_det_time_hi']
-        # qoi = quantities-of-interest
-        #   these are created by visit_time_analysis() and relayed to here
-        visit_time_qoi = self.auto_keys.get('visit_time', [])
-        # add the names of more fields to be saved
-        visit_time_fields.extend([ (x + '_' + y)
-                                for x in visit_time_qoi
-                                for y in basic_stats])
-        visit_time_len = len(self.summary[visit_time_fields[0]])
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=visit_time_fields)
-            w.writeheader()
-            for i in range(time_len):
-                # dictionary mapping field -> value
-                d = {f:self.summary[f][i] for f in visit_time_fields}
-                w.writerow(d)
-        ensure_permissions(fn)
-
-        # 11: target-depletion analysis
-        fn = args.outfile % ('target-depletion', 'csv')
-        print('\tDumping to %s' % fn)
-        # compose the names of all fields to be saved
-        # initial list
-        target_depletion_fields = []
-        # qoi = quantities-of-interest
-        #   these are created by the ..._analysis() routine and relayed to here
-        target_depletion_qoi = self.auto_keys.get('target_depletion', [])
-        # add the names of more fields to be saved
-        target_depletion_fields.extend([ (x + '_' + y)
-                                    for x in target_depletion_qoi
-                                    for y in basic_stats])
-        # NB: target_depletion_* quantities are scalars!
-        with open(fn, 'w') as csvfile:
-            w = csv.DictWriter(csvfile, fieldnames=target_depletion_fields)
-            w.writeheader()
-            # dictionary mapping field -> value
-            d = {f:self.summary[f] for f in target_depletion_fields}
-            w.writerow(d)
-        ensure_permissions(fn)
+        # 1: the output tables declared by the analyses
+        framework.write_tables(self.analyses, self.keys, self.results, self.env, args.outfile)
 
         # copy script to JSON file
         fn = args.outfile % ('script', 'json')
