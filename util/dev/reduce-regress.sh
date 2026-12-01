@@ -86,7 +86,8 @@ for line in "${ENSEMBLES[@]}"; do
     mkdir -p "$out"
     echo "=== $PROG: reducing $ens -> $out  [$env_name]"
     log=$out/reduce.log
-    if ! "$PY" util/reduce_drms.py -j "$JOBS" -O "$out/reduce-%s.%s" "$ens/drm" > "$log" 2>&1; then
+    # --pool-full: the baselines' reduce-pool.json holds the lists of records
+    if ! "$PY" util/reduce_drms.py --pool-full -j "$JOBS" -O "$out/reduce-%s.%s" "$ens/drm" > "$log" 2>&1; then
         echo "$PROG: FAIL: reduce_drms.py failed on $ens; tail of $log:" >&2
         tail -20 "$log" >&2
         n_fail=$((n_fail + 1))

@@ -327,6 +327,27 @@ def flat_summary(analyses, keys, summary, env):
     return flat
 
 
+def list_result_keys(analyses, keys):
+    r'''The (flat) keys of all list-of-records results, i.e., those feeding LIST tables.'''
+    rv = set()
+    for a in analyses:
+        rv.update(a.list_keys(keys[a.name]))
+    return rv
+
+
+def pool_contents(analyses, keys, flat, full=False):
+    r'''The dict to write to reduce-pool.json, given the flat summary.
+
+    By default, the pool holds every ensemble statistic and bin column, but
+    not the lists of records: those are the LIST tables (reduce-*.csv.gz),
+    already written in full, and they would be most of the pool's bytes.
+    With full=True, the pool holds everything in the flat summary.'''
+    if full:
+        return flat
+    omit = list_result_keys(analyses, keys)
+    return {k: v for k, v in flat.items() if k not in omit}
+
+
 def ensure_permissions(fn):
     r'''Ensure correct permissions on the named data file.
 

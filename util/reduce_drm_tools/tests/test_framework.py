@@ -15,7 +15,6 @@ import os
 import sys
 import tempfile
 import unittest
-from collections import OrderedDict
 from glob import glob
 
 import numpy as np
@@ -115,6 +114,18 @@ class TestAccumulate(unittest.TestCase):
         # but they cannot both go in the flat pool
         with self.assertRaises(AssertionError):
             fw.flat_summary([a, b], keys, summ, env_for())
+
+
+class TestPool(unittest.TestCase):
+    def test_skinny_and_full(self):
+        a = Toy('a', [TableSpec('t', Flavor.SCALAR, keys=['x']),
+                      TableSpec('lst', Flavor.LIST, keys=['recs'])])
+        keys, summ = fw.accumulate([a], [{'a': {'x': 1.0, 'recs': [{'r': 1}]}}])
+        flat = fw.flat_summary([a], keys, summ, env_for())
+        skinny = fw.pool_contents([a], keys, flat)
+        self.assertNotIn('recs', skinny)
+        self.assertEqual(set(flat) - set(skinny), {'recs'})
+        self.assertIs(fw.pool_contents([a], keys, flat, full=True), flat)
 
 
 class TestWriteTables(unittest.TestCase):

@@ -40,7 +40,8 @@ util/reduce_drms.py    Argument handling, DRM loading in worker processes, outpu
    `_q75`; lists of records are concatenated instead
 4. **Write**: `write_tables()` writes each output table that the analyses
    declare: `sims/SCENARIO/reduce-NAME.csv` (list tables: `.csv.gz`).  Then
-   `reduce-pool.json` (every statistic, in one flat dict), and last,
+   `reduce-pool.json` (every statistic and bin column, in one flat dict;
+   with `--pool-full`, also the lists of records), and last,
    `reduce-info.csv` (the make target)
 
 Step 2 runs in separate processes using `multiprocessing`, because file

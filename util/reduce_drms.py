@@ -3,7 +3,7 @@ r'''reduce_drms.py: reduce a pile of DRMs to various summary CSV files
 
 ## Usage
 ```
-  reduce_drms.py [ -O outfile ] [ -j N ] DRM [...]
+  reduce_drms.py [ -O outfile ] [ -j N ] [ --pool-full ] DRM [...]
 ```
 
 Args:
@@ -19,6 +19,10 @@ Args:
   If N = 0 or 1, no parallel workers are used, which is helpful for debugging.
 + `-D TYPE` gives a (string) TYPE that is passed to the analyses (as ctx.debug),
   and which can be used to print a selected TYPE of debug output.
++ `--pool-full` writes the complete `reduce-pool.json`.  By default, it holds
+  every ensemble statistic and bin column, but omits the lists of records
+  (planet population, earth-char list), which are already written in full to
+  their own `reduce-*.csv.gz` tables and would be most of its size.
 '''
 
 ## Note on the 0-DRM case, and interaction with the Makefile
@@ -63,7 +67,8 @@ Args:
 #           (framework.accumulate)
 #   write:  each output table declared by an analysis (a TableSpec) is
 #           written to reduce-NAME.csv (framework.write_tables); then
-#           reduce-pool.json, and lastly reduce-info.csv.
+#           reduce-pool.json (every statistic; with --pool-full, also the
+#           lists of records), and lastly reduce-info.csv.
 #
 # The DRM load is by far the most expensive part, which is why all the
 # analyses run on each DRM in one pass, rather than in separate executables.
@@ -355,8 +360,10 @@ class EnsembleSummary(object):
             print(f'    [!] Could not copy outspec {args.specs_name} to {fn}')
 
         # dump more info to JSON file
+        # (by default, without the lists of records: see framework.pool_contents)
         fn = args.outfile % ('pool', 'json')
-        pool = self.summary
+        pool = framework.pool_contents(self.analyses, self.keys, self.summary,
+                                       full=args.pool_full)
         with open(fn, 'w') as outfile:
             json.dump(pool, outfile, sort_keys=True, indent=4, ensure_ascii=False,
                         separators=(',', ': '), default=array_encoder)
@@ -578,6 +585,9 @@ if __name__ == '__main__':
     parser.add_argument('-v', help='verbosity, repeat to escalate', action='count', dest='verbose',
                             default=0)
     parser.add_argument('-D', help='debugging output type (string)', type=str, default='', dest='debug')
+    parser.add_argument('--pool-full', action='store_true', dest='pool_full',
+                            help='write the complete reduce-pool.json, including the lists of records '
+                                 '(planet population, earth-char list) that are already in reduce-*.csv.gz')
     parser.add_argument('-j', '--jobs', help=' #jobs, default = %(default)d',
                       type=int, dest='jobs', default=max(1,int(N_CPU*0.35)))
     args = parser.parse_args()
