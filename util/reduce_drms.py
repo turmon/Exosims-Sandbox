@@ -17,8 +17,8 @@ Args:
   about 1/3 of the available cores will be used (25 on mustang*), which balances
   parallel makes (outside this routine) and parallel reductions (within it).
   If N = 0 or 1, no parallel workers are used, which is helpful for debugging.
-+ `-D TYPE` gives a (string) TYPE that is inserted into the DEBUG variable in the
-  script, and which can be used to print a selected TYPE of debug output.
++ `-D TYPE` gives a (string) TYPE that is passed to the analyses (as ctx.debug),
+  and which can be used to print a selected TYPE of debug output.
 '''
 
 ## Note on the 0-DRM case, and interaction with the Makefile
@@ -48,105 +48,62 @@ Args:
 
 # turmon jan 2018, oct 2018
 
-## Note on design and code extensions
+## Note on design, and how to add an analysis
 #
-# This code is fundamentally a map/reduce over a list of DRMs:
-#   for each DRM:
-#     sim = load(SPC [i.e., star-planet configuration], DRM [i.e., observation-list])
-#     summary = {}
-#     summary.update(yield_analysis(sim))
-#     [...on through many other kinds of analysis...]
-#     summary.update(funnel_analysis(sim))
-#     reductions.append(summary)
-#   attrs = [list of keys in summary that we care about]
-#   for attr in attrs:
-#     accum[attr] = [r[attr] for r in reductions] # transpose
-#   for attr in attrs:
-#     summary[attr + '_mean'] = mean(accum[attr]) # <- unfortunate double-use of summary
-#     [...on through _std, _q25, _q50, _q75, etc.]
-#   dump_to_csv(summary)
+# This code is a map/reduce over a list of DRMs.  The pieces live in the
+# reduce_drm_tools package; this file is the driver.
 #
-# The initial "for" over DRMs is fast because it is parallelized and it is I/O heavy.
-# The second "for" just transposes the array, and the last "for" uses standard numpy
-# reductions (like np.mean, etc.) to boil down the list of numbers, one for each DRM,
-# into a single summary.
+#   map:    for each DRM (in parallel worker processes):
+#             ctx = SimContext.load(DRM)   -- the DRM, its SPC, bins, sim_info
+#             for each analysis in build_analyses():   (registry.py)
+#               results[analysis.name] = analysis.analyze(ctx)
+#   reduce: for each analysis, for each result key, gather that result across
+#           the DRMs, and find its ensemble statistics (_mean, _std, _sem,
+#           _nEns, _q25, _q50, _q75); or, for lists of records, concatenate.
+#           (framework.accumulate)
+#   write:  each output table declared by an analysis (a TableSpec) is
+#           written to reduce-NAME.csv (framework.write_tables); then
+#           reduce-pool.json, and lastly reduce-info.csv.
 #
-# The single map/reduce principle embodied in this routine has worked well.  It allows 
-# the DRM load (which is the most expensive part by far) to be done only once rather
-# than spread over other executables.
+# The DRM load is by far the most expensive part, which is why all the
+# analyses run on each DRM in one pass, rather than in separate executables.
 #
-# However, this file has grown larger than it should be.  It carries some technical
-# debt and has needless repetition.
-# Ways to retain the "single map/reduce" principle, but to disaggregate this
-# file and improve DRY:
-# (1) Establish a registry of X_analysis operations.  A driver would just run through
-# the list, instead of manually running them one after the other.  This would simplify
-# the summarize() method, and it would allow a uniform interface for each X_analysis()
-# to be enforced.
-# (2) In particular, the list of attributes ("attrs" above) is compiled semi-manually
-# now.  This is a bad approach.  In some cases, we've used a (more) DRY approach of
-# setting a special variable, named _X_keys for the X_analysis() method
-# (e.g., _funnel_keys for funnel_analysis).  This variable holds the keys we care about.
-# The registry above could build on this mechanism.
-# (3) Namespace clashes within the summary[] dictionary are a potential problem.
-# This could be addressed by not pooling the results of the X_analysis() routines
-# into a single dictionary, it could be a dict-of-dicts, which might help
-# modularity.
-# (4) Similarly, the dump() method could be made more DRY, either by using the
-# above idea of a "flavor of analysis that dumps a kind of file", or (more simply)
-# a helper routine that dumps certain keys to a file of a given name.
+# One fundamental assumption is that the ensemble is a bag of interchangeable
+# results.  We don't keep track of where a detection came from, and all the
+# reductions (like mean, standard deviation, q50) are invariant to the
+# ordering of the inputs.
 #
-# Note that one fundamental assumption is that the ensemble is a bag of interchangeable
-# results.  We don't keep track of where a detection came from, and all the reductions
-# (like mean, standard deviation, q50) are invariant to the ordering of the inputs.
-#
-# That said: To add another analysis mode to this goulash of analyses, do this:
-# - Write a function, X_analysis, following delta_v_analysis as a model;
-# - Put the keys it produces into a _X_keys key in the summary it returns;
-# - Call the routine within summarize();
-# - Add the "X" to the "key_family" in regroup_and_accum so that means, etc., are found;
-# - Add the code segment to dump the summary from these keys to the dump() method.
-# The relative ease of incrementally adding another analysis mode is of course the
-# reason the above technical debt has accumulated.
+# To add an analysis:
+#   - Write reduce_drm_tools/drm_analyses/NAME.py, holding an Analysis
+#     subclass with: name; tables, a list of the TableSpecs (output CSVs) it
+#     feeds; and analyze(ctx), returning a dict of results for one DRM.
+#     drm_analyses/visit_time.py is a small example.
+#   - Add one line to build_analyses() in reduce_drm_tools/registry.py.
+# Its results are summarized and written with no other changes.  Shared
+# helpers: drm_format.py (reading det/char fields from either DRM layout),
+# bins.py (bin boundaries, and the bin columns of the output tables).
 
 import argparse
 import sys
 import shutil
 import glob
-import copy
 import time
 import json
 import os
 os.environ['OPENBLAS_NUM_THREADS'] = '4' # before "import numpy"
 from pathlib import Path
-import gc
 import csv
-import re
-import gzip
-import warnings
 from functools import partial
-from collections import defaultdict, Counter, namedtuple, OrderedDict
-#import cPickle as pickle
-import six.moves.cPickle as pickle
-import six
-#import multiprocessing.dummy
 import multiprocessing as mproc
 import numpy as np
-from scipy import stats
-from scipy.interpolate import interp1d
 import astropy.units as u
-import astropy.constants as const
-from functools import reduce
 # this import must work: fail fast if it doesn't
 from reduce_drm_tools.PlanetBins import RpLBins
 from reduce_drm_tools import utils
-from reduce_drm_tools.utils import np_force_string, round_sigfig
 from reduce_drm_tools.bins import ReductionBins
 from reduce_drm_tools import framework
+from reduce_drm_tools.framework import SimContext
 from reduce_drm_tools.registry import build_analyses
-from reduce_drm_tools.drm_format import (
-    CHAR_BANDS, is_det, det_entry, is_char, char_entries,
-    has_char_info, get_char_time, char_within_band)
 strip_units = utils.strip_units
 
 
@@ -155,11 +112,6 @@ strip_units = utils.strip_units
 ## Globals
 ##
 ########################################
-
-# global verbosity mode
-VERBOSITY = 0
-# global debug-output mode
-DEBUG = ''
 
 # number of CPUs
 N_CPU = mproc.cpu_count()
@@ -198,7 +150,7 @@ def array_encoder(obj):
     if isinstance(obj, (np.ndarray, np.number)):
         # ndarray -> list of numbers
         return obj.tolist()
-    if isinstance(obj, (complex, np.complex)):
+    if isinstance(obj, (complex, np.complexfloating)):
         # complex -> (real, imag) pair
         return [obj.real, obj.imag]
     if callable(obj):
@@ -223,24 +175,6 @@ def array_encoder(obj):
     raise ValueError('Could not JSON-encode an object of type %s' % type(obj))
 
 
-class RedirectStreams(object):
-    r"""Set stdout and stderr to redirect to the named streams.
-
-    Used for eliminating chatter to stdout upon module creation."""
-    def __init__(self, stdout=None, stderr=None):
-        self._stdout = stdout or sys.stdout
-        self._stderr = stderr or sys.stderr
-
-    def __enter__(self):
-        self.old_stdout, self.old_stderr = sys.stdout, sys.stderr
-        self.old_stdout.flush(); self.old_stderr.flush()
-        sys.stdout, sys.stderr = self._stdout, self._stderr
-
-    def __exit__(self, exc_type, exc_value, traceback):
-        self._stdout.flush(); self._stderr.flush()
-        sys.stdout = self.old_stdout
-        sys.stderr = self.old_stderr
-
 class WorkerMap(object):
     r'''Abstracts the multiprocessing worker-pool; switches to no workers if jobs <= 1.
 
@@ -264,74 +198,13 @@ class WorkerMap(object):
         if self.pool is not None:
             self.pool.terminate()
             
-class SimulationRun(object):
-    r'''Load and summarize a simulation: one DRM and its corresponding SPC.'''
-    def __init__(self, f, sim_info={}, bins=None, debug='', verbosity=0):
-        # bin boundaries (default: those for a default-length mission)
-        self.bins = bins if bins is not None else ReductionBins.from_sim_info(sim_info)
-        # debug-output selector (string) and verbosity, for the analyses
-        self.debug = debug
-        self.verbosity = verbosity
-        # allow creating a dummy object so that its properties may be queried
-        # (this is used in a couple of places)
-        if f is None:
-            self.drm = []
-            self.spc = defaultdict(list)
-            # set this one up (we query it later)
-            self.spc['nPlans'] = 0
-            self.name = 'dummy'
-            self.Nstar = 0
-            return
-        # unpickling python2/numpy pickles within python3 requires this
-        pickle_args = {} if sys.version_info.major < 3 else {'encoding': 'latin1'}
-        # disabling gc during object construction speeds up by ~30% (12/2017, py 2.7.14)
-        gc.disable()
-        # drm = pickle.loads(open(f).read())
-        drm = pickle.load(open(f, 'rb'), **pickle_args)
-        gc.enable()
-        # load a spc file
-        g = f.replace('pkl', 'spc').replace('/drm/', '/spc/')
-        if os.path.isfile(g):
-            # spc = pickle.loads(open(g).read())
-            spc = pickle.load(open(g, 'rb'), **pickle_args)
-        else:
-            raise ValueError('Could not find a .spc file to match DRM <%s>' % f)
-        # set up object state
-        self.sim_info = sim_info # dict of information NOT from the DRM/SPC
-        self.name = f
-        self.Nstar = len(spc['Name'])
-        self.spc = spc
-        self.drm = drm
-        self.summary = None # place-holder
-    
-    def ensemble_number(self):
-        r'''The seed number of this sim, taken from its DRM filename (-1 if absent).'''
-        # FIXME: is there a better way than path manipulation to get this?
-        try:
-            return int(os.path.splitext(os.path.basename(self.name))[0])
-        except (ValueError, TypeError):
-            return -1
-
-    def summarize(self, analyses, econo=True):
-        r'''Summarize the sim by running each analysis on it.
-
-        Returns a dict of dicts: one dict of results per analysis, by analysis name.
-        If econo, delete the DRM and keep only the summary.'''
-        summary = framework.run_analyses(analyses, self)
-        # delete the base data if asked
-        if econo:
-            self.drm = None
-            self.spc = None
-        return summary
-
-
 # NB: Present in outer scope as a helper for load_and_reduce() below.
-def outer_load_and_reduce(f, args=None):
-    r'''Load a sim and summarize it into a dict.
+def outer_load_and_reduce(f, args):
+    r'''Load a sim and run the analyses on it, returning a dict of dicts.
 
     This must be present at the outer scope of the file so it can be loaded
     by a separate process that is created by the multiprocessing module.'''
-    if args is not None and args.verbose > 0:
+    if args.verbose > 0:
         print('Processing <%s> in pid #%d' % (f, os.getpid()))
     # apply customization to this module-wide class, in case of multiprocessing
     fails = RpLBins.customize_parameters(args.reduce_config)
@@ -339,18 +212,17 @@ def outer_load_and_reduce(f, args=None):
         # be terse -- one line per job (also, calling process should have warned)
         print(f'{args.progname}: Reduction configuration failed: {len(fails)} keys', file=sys.stderr)
     # NB: bins travel in args, so a spawned worker sees the values set in main()
-    sim = SimulationRun(f, sim_info=args.sim_info if args else {},
-                        bins=args.bins if args else None,
-                        debug=args.debug if args else '',
-                        verbosity=args.verbose if args else 0)
+    ctx = SimContext.load(f, sim_info=args.sim_info, bins=args.bins,
+                          debug=args.debug, verbosity=args.verbose)
     # build the analyses here, in the worker: they are never pickled
-    analyses = build_analyses(args.reduce_config if args else None)
-    return sim.summarize(analyses)
+    analyses = build_analyses(args.reduce_config)
+    return framework.run_analyses(analyses, ctx)
+
 
 class EnsembleSummary(object):
     r'''Compute, store, and dump summary information for an ensemble of many simulations.'''
-    def __init__(self, in_files, args, lazy=True):
-        '''Load an ensemble of simulations.'''
+    def __init__(self, in_files, args):
+        '''Set up an ensemble of simulations (they are loaded by load_and_reduce).'''
         # filter the .spc files out: some dirs contain both
         sim_files = [f for f in in_files if not f.endswith('.spc')]
         # save some useful state
@@ -358,25 +230,9 @@ class EnsembleSummary(object):
         self.bins = args.bins
         self.sim_files = sim_files
         self.Ndrm_actual = len(sim_files) # = 0 if no sims
-        # load on __init__ vs. load on reduce
-        if lazy:
-            # lazy => load the sims only when doing the reduce()
-            # just get one run, for the SPC
-            if len(sim_files) > 0:
-                sims = [SimulationRun(sim_files[0])]
-        else:
-            # Load the sims all at once
-            # THIS IS NO LONGER THE RECOMMENDED PATH
-            sims = list(map(SimulationRun, sim_files))
-        # Save the sims in the object
-        # As a convenience, we insert a "phony" empty sim (DRM/SPC) even if
-        # there were no input DRMs.  This allows all the histograms to be
-        # initialized to their correct length, etc.
-        # NB: Ndrm_actual can = 0, but self.sims will still contain 1 element
-        if len(sim_files) == 0:
-            self.sims = [SimulationRun(None)]
-        else:
-            self.sims = sims
+        # the universe (stars and their attributes): from the SPC of any one sim
+        self.spc = framework.load_spc(sim_files[0]) if sim_files else {'Name': []}
+        self.Nstar = len(self.spc['Name'])
 
     def load_and_reduce(self):
         r'''Load sim drm/spc, reduce each sim, accumulate summaries across sims.'''
@@ -701,13 +557,9 @@ def main(args):
         if inx > n_month:
             print(f'{args.progname}: Warning: missionLife = {args.sim_info["missionLife"]} yr has {n_month} monthly bins; '
                   f'{name} promotion histogram (index {inx}) covers only the full mission.')
-    lazy = True
-    ensemble = EnsembleSummary(args.infile, args, lazy=lazy)
+    ensemble = EnsembleSummary(args.infile, args)
     if ensemble.Ndrm_actual == 0:
         print('%s: Warning: no actual DRMs present.' % (args.progname, ))
-    # save a reference to the universe (stars and their attributes)
-    ensemble.spc = ensemble.sims[0].spc
-    ensemble.Nstar = ensemble.sims[0].Nstar
     print('%s: Reducing.' % args.progname)
     ensemble.load_and_reduce()
     print('%s: Dumping.' % args.progname)
@@ -735,9 +587,6 @@ if __name__ == '__main__':
 
     # set umask in hopes that files will be group-writable
     os.umask(0o002)
-
-    VERBOSITY = args.verbose
-    DEBUG = args.debug
 
     # program name, for convenience
     args.progname = os.path.basename(sys.argv[0])

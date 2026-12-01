@@ -32,7 +32,7 @@ class PlanetPopAnalysis(Analysis):
     def analyze(self, ctx):
         rv = dict()
         rv['planet_pop_list'] = []
-        # the dummy SimulationRun has no planets, and nothing to say
+        # an SPC with no planets has nothing to say
         n_plan = int(ctx.spc['nPlans']) if 'nPlans' in ctx.spc else 0
         if n_plan == 0:
             return rv

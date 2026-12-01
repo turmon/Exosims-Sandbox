@@ -20,16 +20,18 @@ cannot clobber each other's keys.  For the reduce-pool.json dump and the
 reduce_info_extras lookups, the namespaces are also merged into one flat dict,
 and a key appearing in two analyses is an error.
 
-The objects passed to analyze() ("ctx") carry: drm, spc, Nstar, sim_info, bins
-(a ReductionBins), name (the DRM filename), and ensemble_number().
+The object passed to analyze() ("ctx") is a SimContext: see that class for
+what an analysis may read.
 '''
 
 from __future__ import annotations
 
 import csv
 import fnmatch
+import gc
 import gzip
 import os
+import pickle
 import warnings
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -37,6 +39,8 @@ from enum import Enum
 from typing import Callable, Optional, Sequence
 
 import numpy as np
+
+from .bins import ReductionBins
 
 # Statistics computed for every (non-list) result.  Tables choose a subset.
 BASIC_STATS = ('mean', 'std', 'sem', 'nEns')
@@ -123,6 +127,69 @@ class Analysis:
             if spec.flavor is Flavor.LIST:
                 rv.update(spec.select(available))
         return rv
+
+
+def _load_pickle(fn):
+    r'''Load a DRM or SPC pickle.'''
+    # unpickling python2/numpy pickles within python3 requires latin1
+    with open(fn, 'rb') as f:
+        return pickle.load(f, encoding='latin1')
+
+
+def spc_path(drm_path):
+    r'''The SPC file matching a DRM file: sims/ENS/drm/SEED.pkl -> sims/ENS/spc/SEED.spc'''
+    return drm_path.replace('pkl', 'spc').replace('/drm/', '/spc/')
+
+
+def load_spc(drm_path):
+    r'''Load the SPC (star-planet configuration) matching the given DRM file.'''
+    g = spc_path(drm_path)
+    if not os.path.isfile(g):
+        raise ValueError('Could not find a .spc file to match DRM <%s>' % drm_path)
+    return _load_pickle(g)
+
+
+class SimContext:
+    r'''One simulation, as an analysis sees it: the argument of Analysis.analyze().
+
+    Attributes:
+      drm: the DRM, a list of observation dicts (see drm_format.py)
+      spc: the SPC (star-planet configuration) dict
+      Nstar: number of target stars, len(spc['Name'])
+      sim_info: dict of information not in the DRM/SPC (from the script or
+        outspec; see load_exosims_sim() in reduce_drms.py), or None
+      bins: a ReductionBins, the bin boundaries to use
+      name: the DRM filename
+      debug: debug-output selector (a string, from reduce_drms.py -D)
+      verbosity: verbosity level (from reduce_drms.py -v)'''
+
+    def __init__(self, drm, spc, name='', sim_info=None, bins=None, debug='', verbosity=0):
+        self.drm = drm
+        self.spc = spc
+        self.Nstar = len(spc['Name'])
+        self.name = name
+        self.sim_info = sim_info
+        self.bins = bins if bins is not None else ReductionBins.from_sim_info(sim_info)
+        self.debug = debug
+        self.verbosity = verbosity
+
+    @classmethod
+    def load(cls, drm_path, **kwargs):
+        r'''Load the DRM in drm_path and its matching SPC; kwargs as for __init__.'''
+        # disabling gc during object construction speeds up by ~30% (12/2017, py 2.7.14)
+        gc.disable()
+        try:
+            drm = _load_pickle(drm_path)
+        finally:
+            gc.enable()
+        return cls(drm, load_spc(drm_path), name=drm_path, **kwargs)
+
+    def ensemble_number(self):
+        r'''The seed number of this sim, taken from its DRM filename (-1 if absent).'''
+        try:
+            return int(os.path.splitext(os.path.basename(self.name))[0])
+        except (ValueError, TypeError):
+            return -1
 
 
 @dataclass
