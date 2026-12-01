@@ -10,7 +10,7 @@ To add an analysis: write it as a module in drm_analyses/, and add one line belo
 import fnmatch
 
 from . import bins as B
-from .drm_analyses import delta_v, event_counts, events, per_star_promotion, per_star_yield, planet_pop, resources, revisits, visit_time, yield_time
+from .drm_analyses import delta_v, det_funnel, event_counts, events, per_star_promotion, per_star_yield, planet_pop, resources, revisits, visit_time, yield_time
 from .framework import Analysis, Flavor, TableSpec, QUANTILE_STATS
 
 F = Flavor
@@ -90,6 +90,5 @@ def build_analyses(reduce_config=None):
                 TableSpec('funnel', F.SCALAR, keys=['funnel_*']),
                 TableSpec('earth-char-list', F.LIST, keys=['earth_char_list']),
                 ]),
-        LegacyAnalysis('det_funnel', 'det_funnel_analysis', ('detfunnel',),
-            tables=[TableSpec('det-funnel', F.SCALAR)]),
+        det_funnel.DetFunnelAnalysis(),
         ]
