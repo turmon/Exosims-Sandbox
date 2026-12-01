@@ -10,7 +10,7 @@ To add an analysis: write it as a module in drm_analyses/, and add one line belo
 import fnmatch
 
 from . import bins as B
-from .drm_analyses import delta_v, event_counts, events, per_star_promotion, per_star_yield, planet_pop, resources, revisits, visit_time
+from .drm_analyses import delta_v, event_counts, events, per_star_promotion, per_star_yield, planet_pop, resources, revisits, visit_time, yield_time
 from .framework import Analysis, Flavor, TableSpec, QUANTILE_STATS
 
 F = Flavor
@@ -68,12 +68,7 @@ def build_analyses(reduce_config=None):
                 TableSpec('earth-char-count', F.BINNED, keys=['h_earth_*'],
                           bin_columns=B.earth_char_count_columns),
                 ]),
-        LegacyAnalysis('yield_time', 'yield_time_analysis', ('yield_time', 'target_depletion'),
-            tables=[
-                TableSpec('yield-time', F.BINNED, keys=['h_time_*'],
-                          bin_columns=B.mission_time_columns),
-                TableSpec('target-depletion', F.SCALAR, keys=['tdep_*']),
-                ]),
+        yield_time.YieldTimeAnalysis(),
         resources.ResourceAnalysis(),
         delta_v.DeltaVAnalysis(),
         visit_time.VisitTimeAnalysis(),
