@@ -10,7 +10,7 @@ To add an analysis: write it as a module in drm_analyses/, and add one line belo
 import fnmatch
 
 from . import bins as B
-from .drm_analyses import delta_v, event_counts, events, revisits, visit_time
+from .drm_analyses import delta_v, event_counts, events, resources, revisits, visit_time
 from .framework import Analysis, Flavor, TableSpec, QUANTILE_STATS
 
 F = Flavor
@@ -74,8 +74,7 @@ def build_analyses(reduce_config=None):
                           bin_columns=B.mission_time_columns),
                 TableSpec('target-depletion', F.SCALAR, keys=['tdep_*']),
                 ]),
-        LegacyAnalysis('resources', 'resource_analysis', ('resource_analysis',),
-            tables=[TableSpec('times', F.BINNED, bin_columns=B.mission_time_columns)]),
+        resources.ResourceAnalysis(),
         delta_v.DeltaVAnalysis(),
         visit_time.VisitTimeAnalysis(),
         revisits.RevisitAnalysis(),
