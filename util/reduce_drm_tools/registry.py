@@ -4,12 +4,13 @@ build_analyses() returns fresh Analysis instances.  It is called in each worker
 process, as well as in the parent, so that analyses are never pickled -- only
 the reduction configuration that selects them.
 
-To add an analysis: write it as a module in analyses/, and add one line below.
+To add an analysis: write it as a module in drm_analyses/, and add one line below.
 '''
 
 import fnmatch
 
 from . import bins as B
+from .drm_analyses import visit_time
 from .framework import Analysis, Flavor, TableSpec, QUANTILE_STATS
 
 F = Flavor
@@ -21,7 +22,7 @@ class LegacyAnalysis(Analysis):
     The method returns a dict holding, for each key family X it computes,
     a list of result keys under '_X_keys'.  The adapter passes on exactly
     those results, plus any matching the extra patterns, and drops the rest.
-    Transitional: each is replaced by a module in analyses/.'''
+    Transitional: each is replaced by a module in drm_analyses/.'''
     def __init__(self, name, method, families, tables, extra=(), transform=None):
         self.name = name
         self.method = method
@@ -77,8 +78,7 @@ def build_analyses(reduce_config=None):
             tables=[TableSpec('times', F.BINNED, bin_columns=B.mission_time_columns)]),
         LegacyAnalysis('delta_v', 'delta_v_analysis', ('delta_v',),
             tables=[TableSpec('times', F.BINNED, bin_columns=B.mission_time_columns)]),
-        LegacyAnalysis('visit_time', 'visit_time_analysis', ('visit_time',),
-            tables=[TableSpec('visit-time', F.BINNED, bin_columns=B.mission_time_columns)]),
+        visit_time.VisitTimeAnalysis(),
         LegacyAnalysis('revisits', 'summarize_revisits', ('summarize_revisits',),
             tables=[TableSpec('visits', F.BINNED, stats=QUANTILE_STATS,
                               bin_columns=B.visit_count_columns)]),

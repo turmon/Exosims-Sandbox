@@ -291,9 +291,12 @@ class YieldAccumulator(dict):
 
 class SimulationRun(object):
     r'''Load and summarize a simulation: one DRM and its corresponding SPC.'''
-    def __init__(self, f, sim_info={}, bins=None):
+    def __init__(self, f, sim_info={}, bins=None, debug='', verbosity=0):
         # bin boundaries (default: those for a default-length mission)
         self.bins = bins if bins is not None else ReductionBins.from_sim_info(sim_info)
+        # debug-output selector (string) and verbosity, for the analyses
+        self.debug = debug
+        self.verbosity = verbosity
         # allow creating a dummy object so that its properties may be queried
         # (this is used in a couple of places)
         if f is None:
@@ -2253,58 +2256,6 @@ class SimulationRun(object):
         return rv
 
 
-    def visit_time_analysis(self):
-        r'''Extracts visits-vs-time information from a DRM structure, for a SINGLE Exosims run.
-
-        Method handles mission-time-related detection/characterization information,
-        counting by stars (visits) not counting by planets (yield).'''
-        global VERBOSITY
-
-        # visit accumulator - a dictionary of lists of arrival-times
-        names = [f'{typ}_{status}'
-                     for typ in ('det', 'char')
-                     for status in ('visit', 'revi', 'uniq')]
-        vac = {key: [] for key in names}
-
-        # allow us to track revisits
-        stars_visited_det  = set()
-        stars_visited_char = set()
-
-        for obs_num, obs in enumerate(self.drm):
-            sind = obs['star_ind']
-            plan_inds = np.array(obs['plan_inds'])
-            arrival_time = strip_units(obs['arrival_time']) # [day]
-            # Process a detection:
-            #   condition: 'det_time' for starshade DRMs, 'det_info' for coronagraph-only
-            if is_det(obs):
-                # record cumulative, unique, and revisits
-                vac['det_visit'].append(arrival_time)
-                if sind in stars_visited_det:
-                    vac['det_revi'].append(arrival_time)
-                else:
-                    vac['det_uniq'].append(arrival_time)
-                    stars_visited_det.add(sind)
-            # Process a characterization
-            if is_char(obs):
-                # record cumulative, unique, and revisits
-                vac['char_visit'].append(arrival_time)
-                if sind in stars_visited_char:
-                    vac['char_revi'].append(arrival_time)
-                else:
-                    vac['char_uniq'].append(arrival_time)
-                    stars_visited_char.add(sind)
-
-        # accumulate the returned value (rv) by binning the visit-times
-        # ("h_" is mnemonic for histogrammed)
-        rv = {}
-        for n in names:
-            rv['h_visit_' + n] = np.histogram(vac[n], self.bins.mission_time)[0]
-        # the list of keys that we're returning ... for use in later steps
-        rv['_visit_time_keys'] = list(rv.keys())
-        # return the pooled result
-        return rv
-
-
     def summarize(self, analyses, econo=True):
         r'''Summarize the sim by running each analysis on it.
 
@@ -2333,7 +2284,9 @@ def outer_load_and_reduce(f, args=None):
         print(f'{args.progname}: Reduction configuration failed: {len(fails)} keys', file=sys.stderr)
     # NB: bins travel in args, so a spawned worker sees the values set in main()
     sim = SimulationRun(f, sim_info=args.sim_info if args else {},
-                        bins=args.bins if args else None)
+                        bins=args.bins if args else None,
+                        debug=args.debug if args else '',
+                        verbosity=args.verbose if args else 0)
     # build the analyses here, in the worker: they are never pickled
     analyses = build_analyses(args.reduce_config if args else None)
     return sim.summarize(analyses)
