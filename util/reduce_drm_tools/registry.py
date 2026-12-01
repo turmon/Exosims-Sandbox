@@ -10,7 +10,7 @@ To add an analysis: write it as a module in drm_analyses/, and add one line belo
 import fnmatch
 
 from . import bins as B
-from .drm_analyses import delta_v, event_counts, events, resources, revisits, visit_time
+from .drm_analyses import delta_v, event_counts, events, per_star_promotion, resources, revisits, visit_time
 from .framework import Analysis, Flavor, TableSpec, QUANTILE_STATS
 
 F = Flavor
@@ -91,8 +91,7 @@ def build_analyses(reduce_config=None):
                 TableSpec('promote-hist', F.BINNED, keys=['h_phist_*'], stats=('mean',),
                           bin_columns=B.promotion_phist_columns),
                 ]),
-        LegacyAnalysis('per_star_promotion', 'per_star_promotion', ('per_star_promotion',),
-            tables=[TableSpec('star-target', F.BINNED, bin_columns=B.star_columns)]),
+        per_star_promotion.PerStarPromotionAnalysis(),
         LegacyAnalysis('funnel', 'funnel_analysis', ('funnel', 'earth_char'),
             tables=[
                 TableSpec('funnel', F.SCALAR, keys=['funnel_*']),
