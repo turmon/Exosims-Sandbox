@@ -659,63 +659,6 @@ class SimulationRun(object):
                 ]))
         return rv
 
-    def count_events(self):
-        r'''Extract event counts (#slew, #char, and #det) from DRM.
-
-        The return value starts out as just a count (integer), and is then
-        converted into a one-bin-on histogram, suitable for averaging
-        across the ensemble.
-
-        Algorithm:
-        For each event class, keep a count of each event of that
-        type across the DRM.  That count is then made into a one-bin-on
-        histogram in the last lines.
-        '''
-
-        all_fields = ['det', 'char', 'slew', 'detp', 'det_rvplan', 'char_rvplan']
-        # may not always be in the SPC dict
-        promoted_stars = self.spc.get('promoted_stars', [])
-        rv_plans = np.array(self.spc.get('known_earths', [])) # planet indexes
-        # keep track of all event counts as a list
-        events = Counter()
-        for obs in self.drm:
-            # Process a detection
-            if is_det(obs):
-                events['det'] += 1
-                if obs['star_ind'] in promoted_stars:
-                    events['detp'] += 1
-                # we don't care if more than 1 planet, or success/fail
-                p_detected = np.array(obs['plan_inds'])
-                if len(np.intersect1d(rv_plans, p_detected)) > 0:
-                    events['det_rvplan'] += 1
-            # Process a characterization
-            if is_char(obs):
-                p_detected = np.array(obs['plan_inds'])
-                char_info_1 = char_entries(obs)[0]
-                char_time = strip_units(get_char_time(obs))
-                slew_time = strip_units(char_info_1.get('slew_time', 0.0)) # may not exist
-                # skip "time = 0" chars: they are an artifact
-                if char_time > 0:
-                    events['char'] += 1
-                    if len(np.intersect1d(rv_plans, p_detected)) > 0:
-                        events['char_rvplan'] += 1
-                # if slew_time was not there, it will have been set to 0 above
-                if slew_time > 0:
-                    events['slew'] += 1
-        # make a dict of 0/1 histograms, which is convenient to average over DRMs later
-        final_fields = []
-        rv = {}
-        for event_name in all_fields:
-            field = 'h_event_count_%s' % event_name
-            final_fields.append(field)
-            rv[field] = np.zeros(self.bins.event_count_nbins)
-            rv[field][min(events[event_name], self.bins.event_count_nbins-1)] = 1.0
-        # the list of keys that we're returning ... for use in later steps
-        rv['_event_count_keys'] = final_fields
-        # return value = above dict
-        return rv
-
-
     def resource_analysis(self):
         r'''Extract time-binned resource usage (fuel and integration time) from DRM.
 
