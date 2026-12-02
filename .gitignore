@@ -77,3 +77,6 @@ Scripts
 # host (see Makefile: EMU_PLOT_PROG and EMU_HTML_PROG call them)
 util/run_emulator_workflows.py
 util/emulator_html_summary.py
+
+# regression-test data for util/dev/reduce-regress.sh (reference outputs; large)
+regress

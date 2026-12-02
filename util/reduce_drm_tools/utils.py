@@ -35,6 +35,34 @@ def strip_units(x):
         return x
 
 
+
+# Significant figures for the floats in the two per-row list tables, the
+# earth-char list and the planet population.  These tables have a row per
+# attempt or per planet, rather than per bin, so their digits are most of
+# their bytes -- and 4 is already beyond the precision of a population draw or
+# a photometric estimate.
+LIST_TABLE_SIGFIGS = 4
+
+
+def np_force_string(x):
+    r'''Convert np bytes_ array to a string array, if possible.
+
+    Context: When Python3 reads a Python2 pickle with numpy strings, they will be
+    bytes (i.e., encoded).  Before writing these strings (like star names) to CSV,
+    we want them all to be python strings (but not unicode, which the csv-writer
+    does not support).  We need to wrap in try/catch because for Python3 reading 
+    Python3 pickles, these objects are already strings, and there is no decoding.
+    '''
+    try:
+        return np.char.decode(x)
+    except:
+        return x
+
+def round_sigfig(x, digits=LIST_TABLE_SIGFIGS):
+    r'''Round x to the given number of significant figures.'''
+    return float('%.*g' % (digits, x))
+
+
 # 
 def load_reduce_config(dirname, log_origin=None):
     '''Load reduction config file from dirname or its parent as tool for RpLBins.

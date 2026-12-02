@@ -1,8 +1,8 @@
 # Reduce DRM Tools -- Components for data reduction
 
 A registry-driven, modular system for reducing EXOSIMS DRM ensembles.
-
-These notes are incomplete -- adapted from another project.
+`util/reduce_drms.py` is the driver; this package holds the analyses and
+the machinery that summarizes and writes their results.
 
 ## Architecture
 
@@ -11,28 +11,42 @@ These notes are incomplete -- adapted from another project.
 ```
 util/reduce_drm_tools/
   __init__.py               Package init
+  framework.py              Analysis, TableSpec, SimContext; accumulate(), write_tables()
+  registry.py               build_analyses(): the analyses run, in order
+  drm_analyses/             One module per analysis (an Analysis subclass)
+  bins.py                   ReductionBins (bin boundaries); bin columns of the tables
+  drm_format.py             Reading det/char fields from either DRM layout
   utils.py                  Config-file loading, unit stripping, DRM spec-file lookup
   PlanetBins.py             RpLBins: numeric planet binning, is_earthlike()
   PlanetNames.py            PlanetNames: display names for the earthlike class
+  tests/                    Unit tests (stdlib unittest)
 ```
 
 The driver lives one level up:
 
 ```
-util/reduce_drms.py    Registry, drm loading, dispatch loop
+util/reduce_drms.py    Argument handling, DRM loading in worker processes, output
 ```
 
 ### Data Flow
 
-1.`EXOSIMS` produces "drm" files: `sims/SCENARIO/drm/NNN.pkl`
-2. Pickles are loaded
-3. Histograms are made for each pickle, iterating over its contents
-4. Histograms are Averaged across the ensemble.
-5. `reduce_drms.py` writes CSV files: `sims/SCENARIO/reduce-TYPE.csv`
+1. `EXOSIMS` produces "drm" files: `sims/SCENARIO/drm/NNN.pkl`, with
+   matching `sims/SCENARIO/spc/NNN.spc`
+2. **Map**: each DRM and its SPC are loaded into a `SimContext`, and every
+   registered analysis turns it into a dict of results (histograms, counts,
+   per-star vectors, or lists of records)
+3. **Reduce**: `accumulate()` gathers each result across the ensemble and
+   finds its statistics: `_mean`, `_std`, `_sem`, `_nEns`, `_q25`, `_q50`,
+   `_q75`; lists of records are concatenated instead
+4. **Write**: `write_tables()` writes each output table that the analyses
+   declare: `sims/SCENARIO/reduce-NAME.csv` (list tables: `.csv.gz`).  Then
+   `reduce-pool.json` (every statistic and bin column, in one flat dict;
+   with `--pool-full`, also the lists of records), and last,
+   `reduce-info.csv` (the make target)
 
-Steps 2 and 3 are done in separate streams of control using 
-`multiprocessing` because file loads are much faster when done 
-in parallel.
+Step 2 runs in separate processes using `multiprocessing`, because file
+loads are much faster when done in parallel.  Analyses are constructed in
+each worker by `build_analyses()`, never pickled.
 
 The file-naming convention uses printf-style templates with two `%s` slots:
 
@@ -41,31 +55,92 @@ The file-naming convention uses printf-style templates with two `%s` slots:
   yields `sims/scenario/reduce-times.csv`
 
 
-### Reduction Registry
+### Analyses and Output Tables
 
-Dispatch is table-driven via `PLOT_REGISTRY` in `plot_drm_driver.py`. Each
-entry is a dict with some keys:
+An analysis is a subclass of `framework.Analysis`, in its own module under
+`drm_analyses/`, with:
 
-| Key          | Type       | Description                                       |
-|--------------|------------|---------------------------------------------------|
-| `name`       | str        | Short identifier (used with `--only`/`--skip`)    |
-| `module`     | str        | Module name in `drm-reduce-tools``                 |
-| `enabled`    | bool       | Whether the plot runs by default                  |
+| Attribute / method   | Meaning                                                        |
+|----------------------|----------------------------------------------------------------|
+| `name`               | Namespace for its results, e.g. `'yield_time'`                 |
+| `tables`             | List of `TableSpec`: the output tables it feeds                |
+| `analyze(ctx)`       | One DRM -> dict of results (scalars, arrays, or lists of dicts)|
+| `null_value(key, v)` | Optional: fill for a result absent from some DRMs (default: 0, or NaN for SNRs) |
 
-Current registry entries:
+`ctx` is a `framework.SimContext`: `ctx.drm`, `ctx.spc`, `ctx.Nstar`,
+`ctx.sim_info`, `ctx.bins` (a `ReductionBins`), `ctx.name`, `ctx.debug`,
+`ctx.verbosity`, and `ctx.ensemble_number()`.
 
-| name           | csv_files                       |
-|----------------|---------------------------------|
-| yield_times    | yield-time                      |
-| fuel_used      | times                           |
-| events         | events                          |
-| event_counts   | event-counts, earth-char-count  |
-| visit_times    | visit-time                      |
-| time_used      | times                           |
-| promote        | promote, promote-hist           |
-| star_targets   | star-target                     |
-| earth_chars    | earth-char-list                 |
-| radlum         | radlum, earth                   |
+A `TableSpec` describes one output CSV:
+
+| Field         | Meaning                                                              |
+|---------------|----------------------------------------------------------------------|
+| `name`        | Table name: written to `reduce-NAME.csv`                              |
+| `flavor`      | `BINNED` (row per bin), `SCALAR` (one row), or `LIST` (row per record, gzipped) |
+| `keys`        | `fnmatch` patterns over the analysis's result keys, in column order (default `'*'`) |
+| `bin_columns` | `BINNED` only: function giving the leading columns (and row count); see `bins.py` |
+| `stats`       | Statistics written per key (default `mean, std, sem, nEns`)           |
+
+Two analyses may feed one table by declaring a `TableSpec` of the same name;
+they must agree on its flavor and bin columns.
+
+Current analyses (in `registry.py` order) and the tables they feed:
+
+| Analysis             | Module                  | Tables                                  |
+|----------------------|-------------------------|-----------------------------------------|
+| `yield`              | `yield_rpl.py`          | earth, radlum, earth-char-count         |
+| `yield_time`         | `yield_time.py`         | yield-time, target-depletion            |
+| `resources`          | `resources.py`          | times                                   |
+| `delta_v`            | `delta_v.py`            | times                                   |
+| `visit_time`         | `visit_time.py`         | visit-time                              |
+| `revisits`           | `revisits.py`           | visits                                  |
+| `per_star_yield`     | `per_star_yield.py`     | star-target                             |
+| `planet_pop`         | `planet_pop.py`         | planet-population (list)                |
+| `events`             | `events.py`             | events                                  |
+| `event_counts`       | `event_counts.py`       | event-counts                            |
+| `promotion`          | `promotion.py`          | promote, promote-hist                   |
+| `per_star_promotion` | `per_star_promotion.py` | star-target                             |
+| `funnel`             | `funnel.py`             | funnel, earth-char-list (list)          |
+| `det_funnel`         | `det_funnel.py`         | det-funnel                              |
+
+#### Adding an analysis
+
+1. Write `drm_analyses/NAME.py` with one `Analysis` subclass, declaring its
+   `tables`.  `drm_analyses/visit_time.py` is a small example.
+2. Add one line to `build_analyses()` in `registry.py`.
+
+If it needs a new binning, add it to `ReductionBins` (and a bin-column
+function) in `bins.py`.  Nothing in `reduce_drms.py` changes.  To plot the
+new `reduce-NAME.csv`, add a plot to the gallery (`plot_drm_gallery/`, and
+`PLOT_REGISTRY` in `plot_drm_driver.py`).
+
+#### Testing
+
+```
+python -m unittest discover -s util/reduce_drm_tools/tests -t util -v
+util/dev/reduce-regress.sh          # whole-reduction regression, see its header
+make S=ENSEMBLE reduce-regress      # new vs legacy reduction of one ensemble
+```
+
+#### Legacy reducer and regression checks
+
+`util/reduce_drms_legacy.py` is the pre-refactor reducer, frozen at tag
+`reduce-baseline`.  It is kept, unchanged, only for comparison until the new
+code is fully trusted; do not extend it.  It needs only `PlanetBins.py` and
+`utils.py` from this package.
+
+* `make S=ENSEMBLE reduce-regress` reduces the ensemble both ways into a fresh
+  temporary directory (not under `sims/`), compares the outputs with
+  `util/dev/reduce_compare.py`, and ends with a `reduce-regress: PASS` or
+  `FAIL` line (exit status 0 on pass).  It runs
+  `util/dev/reduce-regress-legacy.sh`; pass its options via `REGRESS_OPTS`,
+  e.g., `REGRESS_OPTS="-c -j 8"` (`-c` removes the temporary directory on a
+  pass; `-p PYTHON` chooses the interpreter).
+* To reduce into `sims/` with the legacy code instead:
+  `make REDUCE_PROG=util/reduce_drms_legacy.py S=... reduce`
+  (or `REDUCE_PROG=... make ...`; add `-B` to force re-reduction).
+* `util/dev/reduce-regress.sh` instead checks the canary ensembles in
+  `regress/ensembles.txt` against stored baselines in `regress/ref/`.
 
 
 ### The `config-reduce.json` File

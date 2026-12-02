@@ -19,6 +19,8 @@
 #      For experiments/families, use the exp-* targets in (2).
 #   reduce:          reduce DRMs to tabulated CSV files for later plotting
 #   reduce-only:     same as reduce, but do not re-reduce the enclosing dirs
+#   reduce-regress:  check new vs legacy reduction of $S (in a tempdir; exit 0 = pass)
+#                    (options via REGRESS_OPTS, e.g., REGRESS_OPTS=-c to clean up on pass)
 #   graphics:        make an array of standard plots
 #   graphics-extra:  make even more plots
 #   graphics-clean:  remove existing plots, to allow re-make
@@ -156,7 +158,11 @@ else
 endif
 
 # program used for data reduction
-REDUCE_PROG=util/reduce_drms.py
+# (for the legacy reducer: make REDUCE_PROG=util/reduce_drms_legacy.py ...)
+REDUCE_PROG?=util/reduce_drms.py
+# regression test: new vs legacy reduction of one ensemble (see reduce-regress)
+REGRESS_PROG=util/dev/reduce-regress-legacy.sh
+REGRESS_OPTS?=
 # program used for reduction of multi-ensemble experiments
 # (-E: expand the given "parent" dir to subdirs with Ensembles)
 REDUCE_ENS_PROG=util/reduce_drm_sets.py -E
@@ -263,7 +269,7 @@ tar-some-data:
 ########################################
 ## Data reductions
 ##
-.PHONY: reduce reduce-only exp-reduce exp-reduce-only
+.PHONY: reduce reduce-only reduce-regress exp-reduce exp-reduce-only
 # 'make exp-reduce' flows through the same dependency graph as 'make reduce':
 #   sims/reduce-info.csv <- ... <- sims/$(S)/reduce-info.csv <- each ensemble's
 # Because this is one make process, every node is reduced exactly once, however
@@ -285,6 +291,13 @@ reduce: script-exists ensemble-exists sims/reduce-info.csv
 # 'make reduce-only' does not flow from sims -> $S: it just does the bottom level
 # (for an experiment/family, use exp-reduce-only)
 reduce-only: script-exists ensemble-exists sims/$(S)/reduce-info.csv
+
+# regression test: reduce $S with the new and the legacy reducer, into a tempdir
+# (not sims/), and compare within float tolerance.  Exit status 0 = pass.
+# Options via REGRESS_OPTS (e.g., -c to remove the tempdir on pass; -p PYTHON)
+# Only ensemble-exists: the ensemble need not have a Scripts/ file.
+reduce-regress: ensemble-exists
+	$(REGRESS_PROG) $(REGRESS_OPTS) sims/$(S)
 
 # dependence for a bottom-level reduction: any directory holding a drm/ is an
 # ensemble.  Writes DIR/reduce-info.csv, and many others.
