@@ -119,7 +119,28 @@ new `reduce-NAME.csv`, add a plot to the gallery (`plot_drm_gallery/`, and
 ```
 python -m unittest discover -s util/reduce_drm_tools/tests -t util -v
 util/dev/reduce-regress.sh          # whole-reduction regression, see its header
+make S=ENSEMBLE reduce-regress      # new vs legacy reduction of one ensemble
 ```
+
+#### Legacy reducer and regression checks
+
+`util/reduce_drms_legacy.py` is the pre-refactor reducer, frozen at tag
+`reduce-baseline`.  It is kept, unchanged, only for comparison until the new
+code is fully trusted; do not extend it.  It needs only `PlanetBins.py` and
+`utils.py` from this package.
+
+* `make S=ENSEMBLE reduce-regress` reduces the ensemble both ways into a fresh
+  temporary directory (not under `sims/`), compares the outputs with
+  `util/dev/reduce_compare.py`, and ends with a `reduce-regress: PASS` or
+  `FAIL` line (exit status 0 on pass).  It runs
+  `util/dev/reduce-regress-legacy.sh`; pass its options via `REGRESS_OPTS`,
+  e.g., `REGRESS_OPTS="-c -j 8"` (`-c` removes the temporary directory on a
+  pass; `-p PYTHON` chooses the interpreter).
+* To reduce into `sims/` with the legacy code instead:
+  `make REDUCE_PROG=util/reduce_drms_legacy.py S=... reduce`
+  (or `REDUCE_PROG=... make ...`; add `-B` to force re-reduction).
+* `util/dev/reduce-regress.sh` instead checks the canary ensembles in
+  `regress/ensembles.txt` against stored baselines in `regress/ref/`.
 
 
 ### The `config-reduce.json` File

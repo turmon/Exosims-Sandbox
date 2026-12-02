@@ -20,6 +20,8 @@ make S=MyScript html
 make S=MyScript reduce          # Reduce DRMs to CSV files
 make S=MyScript graphics        # Generate matplotlib plots from CSVs
 make S=MyScript html-only       # Regenerate HTML without re-reducing
+make S=MyScript reduce-regress  # New vs legacy reduction of one ensemble, in a tempdir (exit 0 = pass)
+make REDUCE_PROG=util/reduce_drms_legacy.py S=MyScript reduce   # Reduce with the legacy code
 
 # Single-DRM visualizations (N = 1, 2, 5, 10, 20, 50, 100, or T for all)
 make S=MyScript path-movie-5    # Generate 5 path movies
@@ -70,7 +72,7 @@ Plots are table-driven via `PLOT_REGISTRY` in `util/plot_drm_driver.py`. Each en
 
 ### Data Reduction
 
-`util/reduce_drms.py` implements a map/reduce pattern over DRM ensembles with ~20 analysis modes (yield, funnel, timeline, fuel, delta_v, etc.). It uses multiprocessing for parallelization. `util/reduce_drm_sets.py` handles multi-ensemble reduction.
+`util/reduce_drms.py` implements a map/reduce pattern over DRM ensembles with ~20 analysis modes (yield, funnel, timeline, fuel, delta_v, etc.). It uses multiprocessing for parallelization. `util/reduce_drm_sets.py` handles multi-ensemble reduction. The analyses live in `util/reduce_drm_tools/drm_analyses/` (see `util/reduce_drm_tools/README.md`). `util/reduce_drms_legacy.py` is the frozen pre-refactor reducer, kept only for comparison (`make reduce-regress`).
 
 ### Experiment System
 

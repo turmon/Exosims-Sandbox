@@ -1,2 +1,8 @@
 
 Scripts for developer use only -- internal tools or one-offs.
+
+reduce-regress.sh         reduce_drms.py vs stored baselines (regress/ref/) for the
+                          canary ensembles in regress/ensembles.txt
+reduce-regress-legacy.sh  reduce_drms.py vs reduce_drms_legacy.py on one ensemble,
+                          in a tempdir (run by "make S=... reduce-regress")
+reduce_compare.py         compare two directories of reduction outputs, with tolerance
