@@ -154,6 +154,12 @@ directory (`sims/SCENARIO/config-reduce.json`).  It is loaded by
 `dirname`'s parent is a `.fam` or `.exp` directory -- one level up, so a whole
 family or experiment can share one file.  Absence is normal, not an error.
 
+`make` re-reduces an ensemble when the config file it uses becomes newer than
+its `reduce-info.csv` (`REDUCE_CONFIG_OF` in the Makefile mirrors the search
+above).  Editing a shared `.fam`/`.exp` file therefore re-reduces every
+ensemble under it at the next `make exp-reduce`.  Any edit counts, even to a
+comment or a display name.  Deleting the file is not noticed: use `make -B`.
+
 Top-level keys:
 
 | Key                  | Consumed by            | Meaning                                     |
@@ -282,8 +288,9 @@ own -- extra `reduce-NAME.csv` files -- and leaves the standard ones alone.
 * Result keys share one namespace with the built-in analyses (they all go to
   `reduce-pool.json`), so give them a distinctive prefix.  Scalar results can
   go to `reduce-info.csv` via `reduce_info_extras`, like any other.
-* `make` tracks neither this file nor the analysis code: re-reduce with
-  `make -B S=... reduce` after changing either.  The new tables are not
+* `make` re-reduces when this file changes (see above), but does not track
+  the analysis code: re-reduce with `make -B S=... reduce-only` after changing
+  it.  The new tables are not
   plotted unless a plot is added to the gallery.
 
 For development, `reduce_drms.py --only-custom` (or `--only NAME`) runs just

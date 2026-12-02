@@ -266,6 +266,20 @@ tar-data:
 tar-some-data:
 	$(TAR_DATA_PROG) -l sims/$(S)
 
+# Enable deferred ("secondary") expansion of prerequisites for the rules
+# defined below.  This does three jobs:
+# (1) The ensemble reduction depends on the config-reduce.json that applies to
+#     it, if any (REDUCE_CONFIG_OF): a file name computed from the stem.
+# (2) The per-DRM rules below map sims/ENS/path/SEED.* to sims/ENS/drm/SEED.pkl.
+#     That needs two stems (ENS and SEED), but a pattern rule has only one.
+#     So the stem is ENS/path/SEED, and $$(subst ...) computes the .pkl from it.
+# (3) It makes the $(SELECT_RUN_PROG) calls, and the ensemble selection for
+#     exp-* targets, lazy: they run only for a target actually asked for,
+#     instead of once per (count x target-kind) combination on every single
+#     invocation of make.
+# Only prerequisite lists are expanded twice; recipes are unaffected.
+.SECONDEXPANSION:
+
 ########################################
 ## Data reductions
 ##
@@ -299,6 +313,13 @@ reduce-only: script-exists ensemble-exists sims/$(S)/reduce-info.csv
 reduce-regress: ensemble-exists
 	$(REGRESS_PROG) $(REGRESS_OPTS) sims/$(S)
 
+# The config-reduce.json used for reducing ensemble directory $1 (no trailing
+# slash), or nothing: $1/config-reduce.json if it exists, else the one in its
+# parent directory, but only if that parent is a .fam or .exp.  This must
+# match the search in load_reduce_config(), util/reduce_drm_tools/utils.py.
+REDUCE_CONFIG_OF = $(firstword $(wildcard $1/config-reduce.json \
+    $(filter %.fam/config-reduce.json %.exp/config-reduce.json,$(dir $1)config-reduce.json)))
+
 # dependence for a bottom-level reduction: any directory holding a drm/ is an
 # ensemble.  Writes DIR/reduce-info.csv, and many others.
 # This is a pattern rule, not an explicit rule for $(S) alone, so that the
@@ -308,7 +329,9 @@ reduce-regress: ensemble-exists
 # An ensemble with no DRMs yet (e.g., runs in progress) gets a placeholder
 # reduce-info.csv, with ensemble_size = 0, so the target is still made.  When
 # the first DRM lands, drm/ becomes newer, and the ensemble is re-reduced.
-sims/%/reduce-info.csv: sims/%/drm
+# The ensemble is also re-reduced when the config-reduce.json it uses changes
+# (but not when the code of a per-scenario analysis that it names changes).
+sims/%/reduce-info.csv: sims/%/drm $$(call REDUCE_CONFIG_OF,sims/$$*)
 	@ echo "Make: Reducing $< ..."
 	$(REDUCE_PROG) $<
 	$(CHECK_MADE)
@@ -463,16 +486,7 @@ sims/%/path-ens/path-map.png: sims/%/drm
 #  targets are: path-movie-N, path-final-N, obs-timeline-N, keepout-N,
 #  for N = any count, or T for all
 
-# Enable deferred ("secondary") expansion of prerequisites for the rules
-# defined below.  This does two jobs:
-# (1) The per-DRM rules below map sims/ENS/path/SEED.* to sims/ENS/drm/SEED.pkl.
-#     That needs two stems (ENS and SEED), but a pattern rule has only one.
-#     So the stem is ENS/path/SEED, and $$(subst ...) computes the .pkl from it.
-# (2) It makes the $(SELECT_RUN_PROG) calls, and the ensemble selection for
-#     exp-* targets, lazy: they run only for a target actually asked for,
-#     instead of once per (count x target-kind) combination on every single
-#     invocation of make.
-.SECONDEXPANSION:
+# (These rules rely on .SECONDEXPANSION, enabled above the Data reductions.)
 
 # Rule to make a single-drm path movie
 sims/%.mp4: $$(subst /path/,/drm/,sims/$$*).pkl

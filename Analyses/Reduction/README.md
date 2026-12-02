@@ -37,12 +37,16 @@ The module path is an import path from the sandbox root, which is the directory
 where `make` runs and that holds `sims/`. Any importable module will do;
 `Analyses/Reduction/` is the convention. Keys starting with `_` are comments.
 
-Then re-reduce. `make` does not track `config-reduce.json` or the code here,
-so force the reduction:
+Then re-reduce. `make` sees that `config-reduce.json` changed, so this is enough:
 
 ```bash
-make -B S=SCENARIO reduce
+make S=SCENARIO reduce
 ```
+
+`make` does not track the code here, though. After editing an analysis
+module, force the reduction with `make -B S=SCENARIO reduce-only`. Do the same
+after deleting a `config-reduce.json`, since make only notices a file that is
+newer, not one that is gone.
 
 The log names each per-scenario analysis it loaded, and that analysis's tables:
 
@@ -121,9 +125,9 @@ class MyAnalysis(Analysis):
 
 ## Developing one
 
-`make -B S=SCENARIO reduce` works, but each run of it reduces the whole ensemble
-with every built-in analysis. With `-B` it also re-reduces every parent
-directory, up to `sims/`. While you develop an analysis, run the reducer
+`make -B S=SCENARIO reduce-only` works, but each run of it reduces the whole ensemble
+with every built-in analysis. (With `reduce` instead of `reduce-only`, `-B` also
+re-reduces every parent directory, up to `sims/`.) While you develop an analysis, run the reducer
 yourself, from the sandbox root. The command `make` runs is just
 `util/reduce_drms.py sims/SCENARIO/drm`.
 
@@ -158,7 +162,7 @@ make -B S=SCENARIO reduce-only        # = util/reduce_drms.py sims/SCENARIO/drm
   ```
   A bad module or config (import error, bad `params`, a clashing table name)
   is caught before any DRM is loaded, also with a `Fatal:` line.
-- `make` does not see changes to `config-reduce.json` or to the code here,
+- `make` sees changes to `config-reduce.json`, but not to the code here,
   hence `-B` in step 3. `reduce-only` re-reduces just this ensemble; the parent
   directories' summaries catch up at the next plain `make ... reduce`.
 
