@@ -286,7 +286,10 @@ own -- extra `reduce-NAME.csv` files -- and leaves the standard ones alone.
   `make -B S=... reduce` after changing either.  The new tables are not
   plotted unless a plot is added to the gallery.
 
-`Analyses/Reduction/README.md` is the guide to writing one, and
+For development, `reduce_drms.py --only-custom` (or `--only NAME`) runs just
+those analyses and writes just their tables, leaving `reduce-info.csv`
+alone; an exception in an analysis is reported with the analysis, DRM, and
+file:line.  `Analyses/Reduction/README.md` is the guide to writing one, and
 `Analyses/Reduction/example_hz_counts.py` is a worked example.
 
 

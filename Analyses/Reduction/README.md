@@ -119,13 +119,48 @@ class MyAnalysis(Analysis):
   `from util.reduce_drm_tools...`. The second form loads a second copy of the
   framework, and the class is then rejected as "not an Analysis subclass".
 
-To try a module without editing a scenario, run it on a synthetic or real
-`SimContext` as `util/reduce_drm_tools/tests/test_registry.py` does. Or
-reduce a copy of a few DRMs from the sandbox root:
+## Developing one
+
+`make -B S=SCENARIO reduce` works, but each run of it reduces the whole ensemble
+with every built-in analysis. With `-B` it also re-reduces every parent
+directory, up to `sims/`. While you develop an analysis, run the reducer
+yourself, from the sandbox root. The command `make` runs is just
+`util/reduce_drms.py sims/SCENARIO/drm`.
 
 ```bash
-util/reduce_drms.py -s sims/SCENARIO/reduce-script.json /tmp/COPY/ENS/drm
+# 1. fast loop: only your analyses, a few DRMs, one process
+util/reduce_drms.py --only-custom -j 1 sims/SCENARIO/drm/1*.pkl
+# 2. the whole ensemble, still only your tables
+util/reduce_drms.py --only-custom sims/SCENARIO/drm
+# 3. the real thing: all tables, reduce-pool.json, and reduce-info.csv
+make -B S=SCENARIO reduce-only        # = util/reduce_drms.py sims/SCENARIO/drm
 ```
 
-Here `/tmp/COPY/ENS/` holds `drm/`, `spc/`, (optionally) `log/outspec/`, and
-a `config-reduce.json`.
+- **`--only-custom`** runs only the analyses named in `config-reduce.json`.
+  **`--only NAME`** (repeatable, wildcards allowed) runs chosen analyses,
+  built-in or yours.
+  - Either way, only those analyses' tables are written. `reduce-info.csv`,
+    `reduce-pool.json` and the script/outspec copies are left alone, so
+    the standard outputs, and make's view of the ensemble, stay as they were.
+  - That makes it safe to reduce a subset of the DRMs, as in step 1. Without
+    `--only`, a subset would overwrite the standard tables with
+    partial-ensemble numbers.
+  - To write somewhere else, add `-O /tmp/try/reduce-%s.%s`.
+- **`-j 1`** runs in one process, so `breakpoint()` in your `analyze()` drops
+  into the debugger.
+- **`-D TYPE`** sets `ctx.debug` to `TYPE`, for your own debug prints.
+- **Errors.** If `analyze()` raises, the reduction stops, writes nothing,
+  and ends with the traceback and two lines that name the analysis, the DRM
+  and your file and line:
+  ```
+  reduce_drms.py: Fatal: analysis ex failed on DRM sims/SCENARIO/drm/150988834.pkl
+  reduce_drms.py: Fatal: KeyError: 'no_such_field' at Analyses/Reduction/reduce_ex.py:7
+  ```
+  A bad module or config (import error, bad `params`, a clashing table name)
+  is caught before any DRM is loaded, also with a `Fatal:` line.
+- `make` does not see changes to `config-reduce.json` or to the code here,
+  hence `-B` in step 3. `reduce-only` re-reduces just this ensemble; the parent
+  directories' summaries catch up at the next plain `make ... reduce`.
+
+To unit-test a module on a synthetic `SimContext`, see
+`util/reduce_drm_tools/tests/test_registry.py`.

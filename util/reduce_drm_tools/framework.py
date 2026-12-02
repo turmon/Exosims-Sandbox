@@ -32,6 +32,8 @@ import gc
 import gzip
 import os
 import pickle
+import sys
+import traceback
 import warnings
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -201,12 +203,44 @@ class EnsembleInfo:
     n_drm: int         # number of DRMs reduced (0 => placeholders)
 
 
+class AnalysisError(Exception):
+    r'''An exception raised within Analysis.analyze(), with its context.
+
+    Raised in a worker process and re-raised in the parent, so it holds only
+    strings (it must pickle):
+      analysis: the analysis name
+      drm: the DRM filename
+      summary: one line, e.g. "KeyError: 'x' at Analyses/Reduction/ex.py:57"
+      tb_text: the full traceback, formatted in the worker'''
+    def __init__(self, analysis, drm, summary, tb_text):
+        super().__init__(analysis, drm, summary, tb_text)
+        self.analysis, self.drm, self.summary, self.tb_text = analysis, drm, summary, tb_text
+
+    def __str__(self):
+        return f'analysis {self.analysis} failed on DRM {self.drm}: {self.summary}'
+
+    @classmethod
+    def from_current(cls, analysis, drm):
+        r'''Build from the exception being handled (call within "except").'''
+        etype, evalue, tb = sys.exc_info()
+        frames = traceback.extract_tb(tb)
+        where = f' at {os.path.relpath(frames[-1].filename)}:{frames[-1].lineno}' if frames else ''
+        summary = ''.join(traceback.format_exception_only(etype, evalue)).strip() + where
+        return cls(analysis, drm, summary, traceback.format_exc())
+
+
 def run_analyses(analyses, ctx):
-    r'''Map step: run each analysis on one DRM; results are namespaced by analysis.'''
+    r'''Map step: run each analysis on one DRM; results are namespaced by analysis.
+
+    An exception in an analysis is re-raised as AnalysisError, naming the
+    analysis and the DRM.'''
     rv = {}
     for a in analyses:
         assert a.name not in rv, f'Duplicate analysis name {a.name}'
-        rv[a.name] = a.analyze(ctx)
+        try:
+            rv[a.name] = a.analyze(ctx)
+        except Exception:
+            raise AnalysisError.from_current(a.name, ctx.name) from None
     return rv
 
 

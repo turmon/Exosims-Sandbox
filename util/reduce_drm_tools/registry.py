@@ -26,6 +26,7 @@ never as util.reduce_drm_tools: that would load a second copy of the package,
 whose Analysis class is not the one checked for here.
 '''
 
+import fnmatch
 import importlib
 import inspect
 import os
@@ -64,11 +65,34 @@ def builtin_analyses():
         ]
 
 
-def build_analyses(reduce_config=None):
+def build_analyses(reduce_config=None, only=None):
     r'''The ordered list of analyses to run: built-in, then per-scenario.
 
-    reduce_config is the config-reduce.json contents (a dict), or None.'''
-    return builtin_analyses() + custom_analyses(reduce_config)
+    reduce_config is the config-reduce.json contents (a dict), or None.
+    only, if given, is a collection of analysis names: just those are
+    returned (see select_names, which resolves reduce_drms.py --only).'''
+    analyses = builtin_analyses() + custom_analyses(reduce_config)
+    if only is not None:
+        analyses = [a for a in analyses if a.name in only]
+    return analyses
+
+
+def select_names(analyses, patterns=(), custom=False, n_builtin=None):
+    r'''The names of the analyses chosen by fnmatch patterns over their names,
+    and, if custom, all per-scenario analyses (those after the first n_builtin),
+    in run order.  A pattern matching no analysis is a ValueError.'''
+    if n_builtin is None:
+        n_builtin = len(builtin_analyses())
+    names = [a.name for a in analyses]
+    chosen = set(names[n_builtin:]) if custom else set()
+    for pat in patterns:
+        hits = fnmatch.filter(names, pat)
+        if not hits:
+            raise ValueError(f'--only {pat}: matches no analysis (have: {", ".join(names)})')
+        chosen.update(hits)
+    if custom and len(names) == n_builtin:
+        raise ValueError(f'--only-custom: no per-scenario analyses (no "{CONFIG_KEY}" in the config)')
+    return [n for n in names if n in chosen]
 
 
 def parse_entry(entry):

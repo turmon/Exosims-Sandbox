@@ -77,6 +77,13 @@ MODULES = {
             tables = [TableSpec('info', Flavor.SCALAR)]
             def analyze(self, ctx): return {}
         ''',
+    'raiser': '''
+        from reduce_drm_tools.framework import Analysis
+        class Raiser(Analysis):
+            name = 'raiser'
+            def analyze(self, ctx):
+                return {'x': ctx.drm[0]['no_such_field']}
+        ''',
     'dupname': '''
         from reduce_drm_tools.framework import Analysis
         class DupName(Analysis):
@@ -166,6 +173,40 @@ class TestBuild(RootDirCase):
         # the same per-scenario analysis twice: a duplicate name
         with self.assertRaisesRegex(ValueError, 'Duplicate'):
             reg.validate_analyses(reg.build_analyses(cfg(mod('demo'), mod('demo'))))
+
+
+class TestSelect(RootDirCase):
+    def test_select_names(self):
+        analyses = reg.build_analyses(cfg(mod('demo')))
+        self.assertEqual(reg.select_names(analyses, custom=True), ['demo'])
+        self.assertEqual(reg.select_names(analyses, ['yield*']), ['yield', 'yield_time'])
+        # run order, not pattern order
+        self.assertEqual(reg.select_names(analyses, ['demo', 'yield'], custom=True), ['yield', 'demo'])
+        with self.assertRaisesRegex(ValueError, 'matches no analysis'):
+            reg.select_names(analyses, ['nosuch'])
+        with self.assertRaisesRegex(ValueError, 'no per-scenario analyses'):
+            reg.select_names(reg.build_analyses({}), custom=True)
+
+    def test_build_only(self):
+        analyses = reg.build_analyses(cfg(mod('demo')), only=['demo', 'funnel'])
+        self.assertEqual([a.name for a in analyses], ['funnel', 'demo'])
+
+
+class TestAnalysisError(RootDirCase):
+    def test_error_context(self):
+        a = reg.custom_analyses(cfg(mod('raiser')))
+        ctx = fw.SimContext([{}], {'Name': np.array(['s0'])}, name='sims/X/drm/123.pkl',
+                            bins=ReductionBins(mission_life=0.25))
+        with self.assertRaises(fw.AnalysisError) as cm:
+            fw.run_analyses(a, ctx)
+        e = cm.exception
+        self.assertEqual((e.analysis, e.drm), ('raiser', 'sims/X/drm/123.pkl'))
+        self.assertRegex(e.summary, r"^KeyError: 'no_such_field' at .*raiser\.py:6$")
+        self.assertIn('Traceback', e.tb_text)
+        # it survives the trip from a worker process
+        import pickle
+        e2 = pickle.loads(pickle.dumps(e))
+        self.assertEqual((e2.analysis, e2.summary), (e.analysis, e.summary))
 
 
 class TestWrite(RootDirCase):

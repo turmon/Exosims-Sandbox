@@ -3,7 +3,7 @@ r'''reduce_drms.py: reduce a pile of DRMs to various summary CSV files
 
 ## Usage
 ```
-  reduce_drms.py [ -O outfile ] [ -j N ] [ --pool-full ] DRM [...]
+  reduce_drms.py [ -O outfile ] [ -j N ] [ --pool-full ] [ --only NAME | --only-custom ] DRM [...]
 ```
 
 Args:
@@ -19,6 +19,12 @@ Args:
   If N = 0 or 1, no parallel workers are used, which is helpful for debugging.
 + `-D TYPE` gives a (string) TYPE that is passed to the analyses (as ctx.debug),
   and which can be used to print a selected TYPE of debug output.
++ `--only NAME` (repeatable; fnmatch patterns over analysis names) or
+  `--only-custom` (all per-scenario analyses from config-reduce.json) runs
+  just those analyses, and writes just their tables: not reduce-info.csv
+  (so make's view of the ensemble is unchanged), reduce-pool.json, or the
+  script/outspec copies.  For developing an analysis, on a few DRMs, e.g.:
+      util/reduce_drms.py --only-custom -j 1 sims/S/drm/1*.pkl
 + `--pool-full` writes the complete `reduce-pool.json`.  By default, it holds
   every ensemble statistic and bin column, but omits the lists of records
   (planet population, earth-char list), which are already written in full to
@@ -98,6 +104,7 @@ import os
 os.environ['OPENBLAS_NUM_THREADS'] = '4' # before "import numpy"
 from pathlib import Path
 import csv
+import traceback
 from functools import partial
 import multiprocessing as mproc
 import numpy as np
@@ -108,7 +115,7 @@ from reduce_drm_tools import utils
 from reduce_drm_tools.bins import ReductionBins
 from reduce_drm_tools import framework
 from reduce_drm_tools.framework import SimContext
-from reduce_drm_tools.registry import build_analyses, builtin_analyses, validate_analyses
+from reduce_drm_tools.registry import build_analyses, builtin_analyses, validate_analyses, select_names
 strip_units = utils.strip_units
 
 
@@ -220,7 +227,7 @@ def outer_load_and_reduce(f, args):
     ctx = SimContext.load(f, sim_info=args.sim_info, bins=args.bins,
                           debug=args.debug, verbosity=args.verbose)
     # build the analyses here, in the worker: they are never pickled
-    analyses = build_analyses(args.reduce_config)
+    analyses = build_analyses(args.reduce_config, only=args.only_names)
     return framework.run_analyses(analyses, ctx)
 
 
@@ -244,12 +251,20 @@ class EnsembleSummary(object):
 
         # In general, creates a pool of workers (separate unix processes)
         # (but: if jobs <= 1, it uses ordinary python map() and does no multiprocessing)
-        with WorkerMap(self.args.jobs) as map_function:
-            # map the load-and-reduce function over each file
-            # reductions is a list (one per sim) of dicts-of-dicts (one per analysis)
-            # Note: for python3, need to ensure we materialize the list
-            reductions = list(map_function(partial(outer_load_and_reduce, args=self.args),
-                                      self.sim_files))
+        try:
+            with WorkerMap(self.args.jobs) as map_function:
+                # map the load-and-reduce function over each file
+                # reductions is a list (one per sim) of dicts-of-dicts (one per analysis)
+                # Note: for python3, need to ensure we materialize the list
+                reductions = list(map_function(partial(outer_load_and_reduce, args=self.args),
+                                          self.sim_files))
+        except framework.AnalysisError as e:
+            # the traceback, as formatted in the worker, then the gist
+            sys.stdout.flush()
+            print(e.tb_text, file=sys.stderr, end='')
+            print(f'{self.args.progname}: Fatal: analysis {e.analysis} failed on DRM {e.drm}', file=sys.stderr)
+            print(f'{self.args.progname}: Fatal: {e.summary}', file=sys.stderr)
+            sys.exit(1)
         # accumulate the above reductions across sims, into the object state
         self.regroup_and_accum(reductions)
 
@@ -259,7 +274,7 @@ class EnsembleSummary(object):
         Nothing is returned: results are placed in the object state:
           self.keys, self.results: per-analysis result keys, and ensemble summaries
           self.summary: all the above summaries, plus bin columns, in one flat dict'''
-        self.analyses = build_analyses(self.args.reduce_config)
+        self.analyses = build_analyses(self.args.reduce_config, only=self.args.only_names)
         self.env = framework.EnsembleInfo(bins=self.bins, spc=self.spc,
                                           Nstar=self.Nstar, n_drm=self.Ndrm_actual)
         self.keys, self.results = framework.accumulate(self.analyses, reductions)
@@ -299,6 +314,13 @@ class EnsembleSummary(object):
         r'''Dump reduced data to files.'''
 
         ensure_permissions = framework.ensure_permissions
+
+        if args.only_names:
+            # --only: just the selected analyses' tables; nothing else, and
+            # in particular not reduce-info.csv, which make tracks
+            framework.write_tables(self.analyses, self.keys, self.results, self.env, args.outfile)
+            print(f'\t(--only: reduce-info.csv, reduce-pool.json, and the script/outspec copies not written)')
+            return
 
         # 0: metadata and scalars
         # reduce-info.csv is the make target (sentinel) for the whole reduction,
@@ -568,9 +590,15 @@ def main(args):
     if ensemble.Ndrm_actual == 0:
         print('%s: Warning: no actual DRMs present.' % (args.progname, ))
     print('%s: Reducing.' % args.progname)
-    ensemble.load_and_reduce()
+    ensemble.load_and_reduce()  # exits on an analysis error
     print('%s: Dumping.' % args.progname)
-    ensemble.dump(args)
+    try:
+        ensemble.dump(args)
+    except Exception as e:
+        sys.stdout.flush()
+        traceback.print_exc()
+        print(f'{args.progname}: Fatal: writing the outputs: {type(e).__name__}: {e}', file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == '__main__':
@@ -588,6 +616,12 @@ if __name__ == '__main__':
     parser.add_argument('--pool-full', action='store_true', dest='pool_full',
                             help='write the complete reduce-pool.json, including the lists of records '
                                  '(planet population, earth-char list) that are already in reduce-*.csv.gz')
+    parser.add_argument('--only', metavar='NAME', action='append', default=[],
+                            help='run only the analyses matching NAME (fnmatch pattern; repeatable), '
+                                 'and write only their tables')
+    parser.add_argument('--only-custom', action='store_true', dest='only_custom',
+                            help='run only the per-scenario analyses (config-reduce.json "analyses"), '
+                                 'and write only their tables')
     parser.add_argument('-j', '--jobs', help=' #jobs, default = %(default)d',
                       type=int, dest='jobs', default=max(1,int(N_CPU*0.35)))
     args = parser.parse_args()
@@ -671,7 +705,12 @@ if __name__ == '__main__':
     # if this file is present, do not continue
     # (but ensure reduce-info.csv is present and up to date, so that make sees
     # this ensemble as done, rather than remaking it on every invocation)
+    only_mode = bool(args.only or args.only_custom)
+    args.only_names = None  # set below, once the analyses are known
     skip_fn = args.outfile % ('skip', 'txt')
+    if only_mode and (empty_dir or os.path.isfile(skip_fn)):
+        print('%s: Nothing to do (no DRMs, or skip file present); --only writes no placeholder.' % args.progname)
+        sys.exit(0)
     if os.path.isfile(skip_fn):
         print('%s: Skipping reduction in %s.' % (args.progname, os.path.dirname(args.outfile)))
         info_fn = args.outfile % ('info', 'csv')
@@ -703,6 +742,13 @@ if __name__ == '__main__':
     except ValueError as e:
         print(f'{args.progname}: Fatal: per-scenario analyses: {e}', file=sys.stderr)
         sys.exit(1)
+    if only_mode:
+        try:
+            args.only_names = select_names(analyses, args.only, custom=args.only_custom)
+        except ValueError as e:
+            print(f'{args.progname}: Fatal: {e}', file=sys.stderr)
+            sys.exit(1)
+        print(f'{args.progname}: Running only: {", ".join(args.only_names)}')
     for a in analyses[len(builtin_analyses()):]:
         print(f'{args.progname}: Per-scenario analysis {a.name} ({type(a).__module__}): '
               f'tables {", ".join(spec.name for spec in a.tables) or "(none)"}')
