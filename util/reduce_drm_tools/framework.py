@@ -317,7 +317,8 @@ def flat_summary(analyses, keys, summary, env):
     owner = {}
     for a in analyses:
         for k, v in summary[a.name].items():
-            assert k not in flat, f'Result {k} found in analyses {owner[k]} and {a.name}'
+            assert k not in flat, (f'Result {k} found in analyses {owner[k]} and {a.name} '
+                                   '(all analyses share one namespace of result keys)')
             flat[k] = v
             owner[k] = a.name
     for name, contribs in gather_tables(analyses).items():

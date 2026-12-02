@@ -12,7 +12,7 @@ the machinery that summarizes and writes their results.
 util/reduce_drm_tools/
   __init__.py               Package init
   framework.py              Analysis, TableSpec, SimContext; accumulate(), write_tables()
-  registry.py               build_analyses(): the analyses run, in order
+  registry.py               build_analyses(): the analyses run, in order (built-in, then per-scenario)
   drm_analyses/             One module per analysis (an Analysis subclass)
   bins.py                   ReductionBins (bin boundaries); bin columns of the tables
   drm_format.py             Reading det/char fields from either DRM layout
@@ -107,7 +107,10 @@ Current analyses (in `registry.py` order) and the tables they feed:
 
 1. Write `drm_analyses/NAME.py` with one `Analysis` subclass, declaring its
    `tables`.  `drm_analyses/visit_time.py` is a small example.
-2. Add one line to `build_analyses()` in `registry.py`.
+2. Add one line to `builtin_analyses()` in `registry.py`.
+
+An analysis needed by only some scenarios is a *per-scenario analysis*
+instead: see "The `analyses` group" below.
 
 If it needs a new binning, add it to `ReductionBins` (and a bin-column
 function) in `bins.py`.  Nothing in `reduce_drms.py` changes.  To plot the
@@ -159,6 +162,7 @@ Top-level keys:
 | `RpL_bins`           | `PlanetBins.py`        | `Rp_bins` / `L_bins` radius-luminosity grid  |
 | `reduce_info_extras` | `reduce_drms.py`       | Extra columns to append to `reduce-info.csv` |
 | `graphics`           | `plot_drm_driver.py`   | Which plot families make their extra plots  |
+| `analyses`           | `registry.py`          | Per-scenario analyses, writing extra `reduce-*.csv` tables |
 
 Any key starting with `_` is a comment and is ignored.
 
@@ -246,6 +250,44 @@ plot's own `mode` in `PLOT_REGISTRY` (code), this file, then `--mode_op`.
 A pattern matching no plot draws a warning: it is a typo, and would otherwise
 do nothing quietly.  This group is read by the graphics driver alone; it
 changes no reduced numbers, so `make graphics` is enough to see its effect.
+
+#### The `analyses` group
+
+Per-scenario analyses: `Analysis` subclasses kept outside this package (by
+convention in `Analyses/Reduction/`, at the sandbox root), and run, after the
+built-in ones, only for the scenarios naming them.  Each writes tables of its
+own -- extra `reduce-NAME.csv` files -- and leaves the standard ones alone.
+
+```json
+{
+  "analyses": [
+    "Analyses.Reduction.my_analysis",
+    "Analyses.Reduction.several:OneOfThem",
+    {"module": "Analyses.Reduction.example_hz_counts",
+     "params": {"Rp_lo": 0.8, "Rp_hi": 1.4}}
+    ]
+}
+```
+
+* `module` is an import path from the sandbox root (the directory `make`
+  runs in); `"module:Class"` is a shorthand for giving `class`.  Without a
+  class, the module must define exactly one `Analysis` subclass.
+* `params` are passed to the class's constructor as keyword arguments.
+* A module imports the framework as `reduce_drm_tools.framework` (never as
+  `util.reduce_drm_tools...`, which would be a second, unrecognized copy).
+* Checked once, before any DRM is loaded (`registry.validate_analyses`):
+  analysis names are unique, and no per-scenario table takes a built-in
+  table's name, or `info`, `pool`, `script`, `outspec`, or `skip`.  A problem
+  stops the reduction with a `Fatal:` message and writes nothing.
+* Result keys share one namespace with the built-in analyses (they all go to
+  `reduce-pool.json`), so give them a distinctive prefix.  Scalar results can
+  go to `reduce-info.csv` via `reduce_info_extras`, like any other.
+* `make` tracks neither this file nor the analysis code: re-reduce with
+  `make -B S=... reduce` after changing either.  The new tables are not
+  plotted unless a plot is added to the gallery.
+
+`Analyses/Reduction/README.md` is the guide to writing one, and
+`Analyses/Reduction/example_hz_counts.py` is a worked example.
 
 
 ## Usage

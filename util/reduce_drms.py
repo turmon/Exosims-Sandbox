@@ -108,7 +108,7 @@ from reduce_drm_tools import utils
 from reduce_drm_tools.bins import ReductionBins
 from reduce_drm_tools import framework
 from reduce_drm_tools.framework import SimContext
-from reduce_drm_tools.registry import build_analyses
+from reduce_drm_tools.registry import build_analyses, builtin_analyses, validate_analyses
 strip_units = utils.strip_units
 
 
@@ -694,6 +694,18 @@ if __name__ == '__main__':
         print(f'{args.progname}: Warning: Unused attributes: {", ".join(fails)}')
     elif args.reduce_config:
         print(f'{args.progname}: Note: Local customization successful.')
+
+    # per-scenario analyses (config-reduce.json "analyses"): check them once,
+    # here, rather than failing in every worker
+    try:
+        analyses = build_analyses(args.reduce_config)
+        validate_analyses(analyses)
+    except ValueError as e:
+        print(f'{args.progname}: Fatal: per-scenario analyses: {e}', file=sys.stderr)
+        sys.exit(1)
+    for a in analyses[len(builtin_analyses()):]:
+        print(f'{args.progname}: Per-scenario analysis {a.name} ({type(a).__module__}): '
+              f'tables {", ".join(spec.name for spec in a.tables) or "(none)"}')
 
     infile_print = (args.infile[0] if len(args.infile) > 0 else '(none)') + (' ...' if len(args.infile) > 1 else '')
     print('%s: Reducing %s to %s' % (args.progname, infile_print, args.outfile))

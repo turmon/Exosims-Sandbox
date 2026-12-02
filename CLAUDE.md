@@ -74,6 +74,8 @@ Plots are table-driven via `PLOT_REGISTRY` in `util/plot_drm_driver.py`. Each en
 
 `util/reduce_drms.py` implements a map/reduce pattern over DRM ensembles with ~20 analysis modes (yield, funnel, timeline, fuel, delta_v, etc.). It uses multiprocessing for parallelization. `util/reduce_drm_sets.py` handles multi-ensemble reduction. The analyses live in `util/reduce_drm_tools/drm_analyses/` (see `util/reduce_drm_tools/README.md`). `util/reduce_drms_legacy.py` is the frozen pre-refactor reducer, kept only for comparison (`make reduce-regress`).
 
+Per-scenario analyses: a scenario's `config-reduce.json` can list extra `Analysis` modules under `analyses`, imported from the sandbox root (by convention `Analyses/Reduction/`, which is tracked although `Analyses/` is gitignored). They write additional `reduce-*.csv` tables, never the built-in ones. See `Analyses/Reduction/README.md` and the `analyses` group in `util/reduce_drm_tools/README.md`.
+
 ### Experiment System
 
 Experiments in `Experiments/` define parameter sweeps across multiple ensembles. They use JSON transform files to vary parameters and seed lists (`seed100.txt`, `seed1000.txt`) for reproducibility. The Makefile has `exp-*` targets to process all ensembles in an experiment.

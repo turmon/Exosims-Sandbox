@@ -7,7 +7,9 @@ sims
 !sims/heartbeat.html
 
 # skip focused analysis/experiments/results
-Analyses
+# (but keep per-scenario reduction analyses, named in config-reduce.json)
+/Analyses/*
+!/Analyses/Reduction/
 
 # skip EXOSIMS source code, if any
 EXOSIMS
