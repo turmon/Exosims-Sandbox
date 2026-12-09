@@ -186,6 +186,15 @@ class TestDrmFormat(unittest.TestCase):
         self.assertTrue(df.char_within_band(chars[1], 'red'))
         self.assertFalse(df.char_within_band(chars[1], 'blue'))
 
+    def test_parallel_chars(self):
+        chars = [{'char_time': 1.0*u.d}, {'char_time': 2.0*u.d}]
+        obs = {'char_info': chars, 'char_parallel': True}
+        self.assertTrue(df.is_char(obs) and df.has_char_info(obs))
+        self.assertIs(df.char_entries(obs), chars)
+        # simultaneous bands: the longest counts, not the sum
+        self.assertEqual(df.get_char_time(obs), 2.0*u.d)
+        self.assertEqual(df.get_char_time({**obs, 'char_parallel': False}), 3.0*u.d)
+
     def test_neither(self):
         obs = {'star_ind': 0}
         self.assertFalse(df.is_det(obs) or df.is_char(obs) or df.has_char_info(obs))

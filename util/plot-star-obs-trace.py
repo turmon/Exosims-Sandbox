@@ -81,13 +81,34 @@ def get_char_time(obs):
     The tricky issue here is that some characterizations (with starshade)
     have an embedded char_time key, and others (coronagraph + filters) have
     a list of char_info's with a series of char_times, which must be
-    added up since they occur serially.'''
+    added up since they occur serially -- unless the observation is flagged
+    char_parallel, when the char_times overlap and the longest one counts.'''
     if 'char_time' in obs:
         # starshade char - has a unitary char_time key
         return obs['char_time']
+    elif obs.get('char_parallel'):
+        # bands observed simultaneously - integration windows overlap
+        return max(cslice['char_time'] for cslice in obs['char_info'])
     else:
         # coronagraph-only char - sum integration windows
         return sum(cslice['char_time'] for cslice in obs['char_info'])
+
+def get_char_outcome(obs):
+    r'''Utility function, gets (success, partial) for a characterization.
+
+    Within one band: success = some planet has a full spectrum (+1),
+    partial = no success, but some planet has a partial spectrum (-1).
+    If bands were observed in parallel (char_parallel is set): success = every
+    band is a success; partial = not so, but some band is a success or partial.
+    Otherwise, only the first band is considered.'''
+    # older (~2019) DRMs have char_status directly within obs
+    bands = obs['char_info'] if 'char_info' in obs else [obs]
+    if not obs.get('char_parallel'):
+        bands = bands[:1]
+    status = [np.asarray(band['char_status']) for band in bands]
+    success = all(np.any(s > 0) for s in status)
+    partial = not success and any(np.any(s != 0) for s in status)
+    return success, partial
 
     
 ########################################
@@ -209,9 +230,9 @@ class SimulationRun(object):
                 # defs:
                 #   [-1] success:  (>=1) planet is +1
                 #   [-2] partial:  not success, and (>=1) planet is -1
+                #        (or, for parallel chars, only some bands succeeded)
                 #   [-3] failure:  otherwise (i.e., char_status is all-0)
-                success = np.any(char_info['char_status'] > 0)
-                partial = ~success and np.any(char_info['char_status'] < 0)
+                success, partial = get_char_outcome(obs)
                 char_time = get_char_time(obs)
                 if success:
                     obs_trace[soInd, nobs+1] = -1
@@ -220,6 +241,11 @@ class SimulationRun(object):
                 elif partial:
                     obs_trace[soInd, nobs+1] = -2
                     char_part.append((soInd, nobs))
+                    # a full spectrum in some parallel band counts for the star,
+                    # as it would if that band had been observed alone
+                    if obs.get('char_parallel') and any(
+                            np.any(np.asarray(c['char_status']) > 0) for c in obs['char_info']):
+                        char_success[soInd] = 1
                 elif char_time == 0:
                     # a "miss" is an intTime=0 char from tieredScheduler
                     # it will look like a fail (status = 0) but have time = 0 too

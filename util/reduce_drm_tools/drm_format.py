@@ -7,6 +7,8 @@ An EXOSIMS DRM is a list of observation dicts ("obs").  Two layouts occur:
 * Coronagraph-style (incl. multi-band, e.g. LUVOIR): detection fields are in
   obs['det_info'][0], and characterization fields are in obs['char_info'], a list
   with one entry per band, whose integration times add up (they run serially).
+  Exception: if obs['char_parallel'] is set (by coroSchedulerFSM), the bands were
+  observed at the same time, so their integration times overlap.
 
 In both layouts, obs['star_ind'], obs['plan_inds'], and obs['arrival_time'] are
 in obs itself.  The helpers here hide the difference.
@@ -54,10 +56,14 @@ def get_char_time(obs):
 
     Some characterizations (with starshade) have an embedded char_time key, and
     others (coronagraph + filters) have a list of char_info's with a series of
-    char_times, which must be added up since they occur serially.'''
+    char_times, which must be added up since they occur serially -- unless the
+    observation is flagged char_parallel, when they overlap and the longest counts.'''
     if 'char_time' in obs:
         # starshade char - has a unitary char_time key
         return obs['char_time']
+    elif obs.get('char_parallel'):
+        # bands observed simultaneously - integration windows overlap
+        return max(cslice['char_time'] for cslice in obs['char_info'])
     else:
         # coronagraph-only char - sum integration windows
         return sum(cslice['char_time'] for cslice in obs['char_info'])

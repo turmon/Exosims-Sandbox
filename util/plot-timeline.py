@@ -142,10 +142,14 @@ def get_char_time(obs):
     The tricky issue here is that some characterizations (with starshade)
     have an embedded char_time key, and others (coronagraph + filters) have
     a list of char_info's with a series of char_times, which must be
-    added up since they occur serially.'''
+    added up since they occur serially -- unless the observation is flagged
+    char_parallel, when the char_times overlap and the longest one counts.'''
     if 'char_time' in obs:
         # starshade char - has a unitary char_time key
         return obs['char_time']
+    elif obs.get('char_parallel'):
+        # bands observed simultaneously - integration windows overlap
+        return max(cslice['char_time'] for cslice in obs['char_info'])
     else:
         # coronagraph-only char - sum integration windows
         return sum(cslice['char_time'] for cslice in obs['char_info'])
@@ -160,6 +164,23 @@ def get_char_slices(obs):
         return [(obs['char_time'], obs.get('char_mode'))]
     else:
         return [(cslice['char_time'], cslice.get('char_mode')) for cslice in obs['char_info']]
+
+def get_char_outcome(obs):
+    r'''Utility function, gets (success, partial) for a characterization.
+
+    Within one band: success = some planet has a full spectrum (+1),
+    partial = no success, but some planet has a partial spectrum (-1).
+    If bands were observed in parallel (char_parallel is set): success = every
+    band is a success; partial = not so, but some band is a success or partial.
+    Otherwise, only the first band is considered.'''
+    # older (~2019) DRMs have char_status directly within obs
+    bands = obs['char_info'] if 'char_info' in obs else [obs]
+    if not obs.get('char_parallel'):
+        bands = bands[:1]
+    status = [np.asarray(band['char_status']) for band in bands]
+    success = all(np.any(s > 0) for s in status)
+    partial = not success and any(np.any(s != 0) for s in status)
+    return success, partial
 
 def load_dt_generator_info(obstime_csv):
     r'''Load info to initialize a generator of random observation times from a CSV file.'''
@@ -354,8 +375,14 @@ class SimulationRun(object):
                 # but only if char_time > 0: a zero slice is a "missed char" (no obs made).
                 # The slices are merged here into one window: all ohTime+settlingTime
                 # at the start (oh_0), and all extra (timeMultiplier) time at the end (oh_1).
+                # Exception: parallel chars (char_parallel) run all slices at once, with
+                # overheads allocated once, so just the slice occupying the longest time counts.
+                char_slices = get_char_slices(obs)
+                if obs.get('char_parallel'):
+                    char_slices = [max(char_slices, key=lambda s: (
+                        strip_units(s[0]) * self.mode_overheads(s[1])[0]))]
                 char_time_noU, obs_oh_0, obs_oh_1 = 0.0, 0.0, 0.0
-                for slice_time, slice_mode in get_char_slices(obs):
+                for slice_time, slice_mode in char_slices:
                     slice_time = strip_units(slice_time)
                     if slice_time == 0:
                         continue
@@ -364,19 +391,14 @@ class SimulationRun(object):
                     obs_oh_0 += ohTime + settlingTime
                     obs_oh_1 += slice_time * (timeMultiplier-1)
                 char_time = char_time_noU + obs_oh_0 + obs_oh_1
-                if 'char_info' in obs:
-                    char_info = obs['char_info'][0]
-                else:
-                    # older (~2019) DRMs have char_status directly within obs
-                    char_info = obs
                 # a characterization - any planet > 0 is an overall success
                 # defs:
                 #   success:  (>=1) planet is +1
                 #   partial:  not success, and (>=1) planet is -1
+                #             (or, for parallel chars, only some bands succeeded)
                 #   miss:     char_time = 0 (e.g., KO constraint failed at char time)
                 #   failure:  otherwise (i.e., char_status is all-0) and char_time > 0
-                success = np.any(char_info['char_status'] > 0)
-                partial = ~success and np.any(char_info['char_status'] < 0)
+                success, partial = get_char_outcome(obs)
                 if success:
                     char_status = 'success'
                 elif partial:

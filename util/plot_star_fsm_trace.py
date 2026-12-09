@@ -79,6 +79,7 @@ _FAINT_COLOR = "#999999"
 _FAINT_LW = 0.8
 _SUCCESS_COLOR = "#2ca02c"
 _FAIL_COLOR = "#d62728"
+_PARTIAL_COLOR = "#ffd000"  # parallel char: some, but not all, bands succeeded
 _ADVANCE_COLOR = "#cccccc"
 # General-astrophysics (GA) fill: successive GA blocks alternate between a faint
 # and a more-saturated orange so adjacent blocks are visually distinguishable.
@@ -108,6 +109,23 @@ def guard_doc(name):
     if m:
         return "True if characterization in mode %s has succeeded." % m.group(1)
     return ""
+
+
+def _dot_color(obs):
+    r"""Marker color for an observation: success, partial success, or fail."""
+    if obs["success"]:
+        return _SUCCESS_COLOR
+    return _PARTIAL_COLOR if obs["partial"] else _FAIL_COLOR
+
+
+def _dot_legend(DRM):
+    r"""Return (color, label) pairs for the marker legend.
+
+    Partial success arises only in parallel chars, so is listed only if present."""
+    entries = [(_SUCCESS_COLOR, "Success"), (_FAIL_COLOR, "Fail")]
+    if any(obs["partial"] for obs in DRM):
+        entries.insert(1, (_PARTIAL_COLOR, "Partial (some bands)"))
+    return entries
 
 
 def strip_units(x):
@@ -494,6 +512,7 @@ class SimulationRun(object):
 
         # --- normalize observations into the toy trace.py shape ---
         # toy obs keys: mode (None/-1/m), star_num (row), success, t, int_time
+        # added key: partial (parallel char where only some bands succeeded)
         ndrm = []
         planet_count = np.zeros(n_star, dtype=int)
         for obs in DRM:
@@ -502,16 +521,27 @@ class SimulationRun(object):
             if kind == "det":
                 status = np.asarray(obs.get("det_status", []))
                 success = bool(np.any(status > 0))
+                partial = False
                 int_time = strip_units(obs.get("det_time", 0.0))
                 mode = -1
             else:  # characterization
-                ci = obs["char_info"][0] if obs.get("char_info") else {}
-                status = np.asarray(ci.get("char_status", []))
-                success = bool(np.any(status > 0))
-                int_time = sum(
-                    strip_units(c.get("char_time", 0.0))
-                    for c in obs.get("char_info", [])
-                )
+                # one char_info per band; status = 1 is a full spectrum
+                infos = obs.get("char_info") or [{}]
+                status = np.asarray(infos[0].get("char_status", []))
+                band_ok = [
+                    bool(np.any(np.asarray(c.get("char_status", [])) > 0))
+                    for c in infos
+                ]
+                times = [strip_units(c.get("char_time", 0.0)) for c in infos]
+                if obs.get("char_parallel"):
+                    # bands observed simultaneously: the longest one counts
+                    success = all(band_ok)
+                    partial = any(band_ok) and not success
+                    int_time = max(times)
+                else:
+                    success = band_ok[0]
+                    partial = False
+                    int_time = sum(times)
                 mode = obs.get("mode_index", 0)
             planet_count[row] = max(planet_count[row], len(status))
             # full telescope-busy window: overheads + extraTime added to intTime
@@ -527,6 +557,7 @@ class SimulationRun(object):
                     "mode": mode,
                     "star_num": row,
                     "success": success,
+                    "partial": partial,
                     "t": float(strip_units(obs["arrival_time"])),
                     "int_time": int_time,
                     "obs_len": obs_len,
@@ -747,7 +778,7 @@ def make_trace_plot(sim, fsm_info, save_path, faint=frozenset()):
             ax_main.axvline(k, color="#888888", linewidth=0.6, linestyle=":",
                             alpha=0.7, zorder=2)
         else:
-            color = _SUCCESS_COLOR if obs["success"] else _FAIL_COLOR
+            color = _dot_color(obs)
             ax_main.plot(k, obs["star_num"], "o", color=color, markersize=12,
                          markeredgewidth=0.3, markeredgecolor="white", zorder=3)
 
@@ -795,11 +826,9 @@ def make_trace_plot(sim, fsm_info, save_path, faint=frozenset()):
     ]
     dot_handles = [
         plt.Line2D([0], [0], marker="o", linestyle="none",
-                   markerfacecolor=_SUCCESS_COLOR, markeredgecolor="white",
-                   markeredgewidth=0.3, markersize=5, label="Success"),
-        plt.Line2D([0], [0], marker="o", linestyle="none",
-                   markerfacecolor=_FAIL_COLOR, markeredgecolor="white",
-                   markeredgewidth=0.3, markersize=5, label="Fail"),
+                   markerfacecolor=color, markeredgecolor="white",
+                   markeredgewidth=0.3, markersize=5, label=label)
+        for color, label in _dot_legend(DRM)
     ]
     ax_main.legend(handles=state_patches + dot_handles, loc="lower left",
                    fontsize=7, ncol=2, framealpha=0.8, edgecolor="#ccc")
@@ -922,7 +951,7 @@ def make_strip_plot(sim, fsm_info, save_path, faint=frozenset()):
             axes[yr].barh(y_cat, seg_end - seg_start, left=seg_start, height=STRIP_H,
                           color=color, alpha=0.7, edgecolor="none")
             if obs["mode"] is not None and yr_t0 <= t_mid < yr_t1:
-                dot_color = _SUCCESS_COLOR if obs["success"] else _FAIL_COLOR
+                dot_color = _dot_color(obs)
                 axes[yr].plot(t_mid - yr_t0, y_cat, "o", color=dot_color,
                               markersize=3.75, zorder=3, markeredgecolor="black",
                               markeredgewidth=0.5)
@@ -953,10 +982,9 @@ def make_strip_plot(sim, fsm_info, save_path, faint=frozenset()):
                        label="Astro (GA)")
     )
     dot_handles = [
-        plt.Line2D([0], [0], marker="o", linestyle="none", color=_SUCCESS_COLOR,
-                   markersize=5, label="Success"),
-        plt.Line2D([0], [0], marker="o", linestyle="none", color=_FAIL_COLOR,
-                   markersize=5, label="Fail"),
+        plt.Line2D([0], [0], marker="o", linestyle="none", color=color,
+                   markersize=5, label=label)
+        for color, label in _dot_legend(DRM)
     ]
     axes[-1].legend(handles=state_patches + dot_handles, loc="lower left",
                     fontsize=7, ncol=2, framealpha=0.9, edgecolor="#ccc")

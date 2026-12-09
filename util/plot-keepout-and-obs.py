@@ -92,10 +92,14 @@ def get_char_time(obs):
     The tricky issue here is that some characterizations (with starshade)
     have an embedded char_time key, and others (coronagraph + filters) have
     a list of char_info's with a series of char_times, which must be
-    added up since they occur serially.'''
+    added up since they occur serially -- unless the observation is flagged
+    char_parallel, when the char_times overlap and the longest one counts.'''
     if 'char_time' in obs:
         # starshade char - has a unitary char_time key
         return obs['char_time']
+    elif obs.get('char_parallel'):
+        # bands observed simultaneously - integration windows overlap
+        return max(cslice['char_time'] for cslice in obs['char_info'])
     else:
         # coronagraph-only char - sum integration windows
         return sum(cslice['char_time'] for cslice in obs['char_info'])
