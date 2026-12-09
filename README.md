@@ -9,7 +9,8 @@ of results through a browser interface.
 
 To use the sandbox for runs and analysis:
 
-1. Be in the correct virtual environment to run EXOSIMS.
+1. Be in the correct virtual environment to run EXOSIMS. This can be a
+conda environment, or one made with `uv` (see Python Environment, below).
 
 2. Put your EXOSIMS input script, a json file, under `Scripts`.
 
@@ -25,6 +26,23 @@ viewed directly.
 6. Plots can also be viewed on the generated webpage.  Start a server with
 `make html-serve`, then invoke `make html-status` and point your
 browser to the indicated location.
+
+## Python Environment
+
+Any Python environment that has EXOSIMS and the packages listed in
+`pyproject.toml` will do. If you already have a conda environment that works,
+there is nothing to change.
+
+To make an environment with `uv` instead, run this from the Sandbox directory:
+
+```bash
+uv sync --inexact                        # packages the Sandbox needs
+uv pip install -e /path/to/your/EXOSIMS  # your EXOSIMS, and the packages it needs
+```
+
+Then put `uv run` before Sandbox commands, such as `uv run add-sims.sh ...` or
+`uv run make S=<script> html`. Keep the `--inexact` whenever you use `uv sync`:
+without it, `uv` removes EXOSIMS from the environment.
 
 ## Documentation
 
